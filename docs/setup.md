@@ -1,5 +1,18 @@
 # Setup notes
 
+## Try it without installing
+
+From the checkout, run
+
+```sh
+./scripts/bundle.sh
+swift build -c release --product orchard
+open build/Orchard.app
+.build/release/orchard --foreground
+```
+
+Leave the terminal open while you use the app. Press Control-C to stop the monitor. Quit the app before installing the login service.
+
 ## An empty window
 
 Start a session in a supported coding tool, then check what the monitor sees.
@@ -33,7 +46,7 @@ If the original request changes or the connection drops, reopen the request befo
 
 Say you use Orchard on your laptop and run agents on a desktop. You only need to set up access in one direction.
 
-1. Install Orchard on both Macs using the [login service instructions](../README.md#try-it). Connect both to Tailscale with the same account.
+1. Install Orchard on both Macs using the [login service instructions](../README.md#install). Connect both to Tailscale with the same account.
 2. On your **laptop**, open Tailscale and find this Mac’s device name.
 3. On the **desktop**, replace `my-laptop` below with that name and run both commands.
 

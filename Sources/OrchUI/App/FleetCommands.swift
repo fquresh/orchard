@@ -38,6 +38,8 @@ public struct FleetCommands: Commands {
                 .keyboardShortcut("a", modifiers: [.option, .command])
         }
         CommandGroup(before: .sidebar) {
+            ThemePicker().pickerStyle(.menu)
+            Divider()
             Toggle("Cards", isOn: modeBinding(.cards))
                 .keyboardShortcut("1", modifiers: .command)
             Toggle("Table", isOn: modeBinding(.table))
@@ -97,6 +99,7 @@ public nonisolated enum FleetPreferences {
 public struct FleetSettingsView: View {
     let store: FleetStore
     @AppStorage(FleetPreferences.viewModeKey) private var launchMode = FleetViewMode.cards.rawValue
+    @AppStorage(LocalReport.key) private var shareReport = false
     @State private var newHost = ""
 
     /// The width of the settings window. Reason: fits the socket path of a test directory in one line.
@@ -109,6 +112,15 @@ public struct FleetSettingsView: View {
 
     public var body: some View {
         Form {
+            Section("Appearance") { ThemePicker().pickerStyle(.segmented) }
+            Section("Local agents") {
+                Toggle("Share anonymous fleet status", isOn: $shareReport)
+                    .onChange(of: shareReport) { _, enabled in
+                        LocalReport.publish(enabled ? store.localReport() : nil)
+                    }
+                Text("Updates ~/.orchard/fleet.json every 15 seconds. Includes states, providers, token counts and times. Agents can send this data to their model provider. Turn off to remove the file.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Section("Devices") {
                 ForEach(store.devices) { daemon in
                     LabeledContent(daemon.name) {
@@ -123,7 +135,7 @@ public struct FleetSettingsView: View {
                     .help(daemon.linkDetail + (daemon.daemonVersion.map { " Daemon version \($0)." } ?? ""))
                 }
                 Text(
-                    "The app finds the daemons of your other Macs through Tailscale each 60 s. "
+                    "Orchard checks Tailscale every minute. Allow this Mac on the other Mac first. "
                         + "The environment variable \(DaemonEndpoint.socketEnvironmentKey) replaces the socket path of this Mac."
                 )
                 .font(Typeface.sub)
@@ -170,7 +182,7 @@ public struct FleetSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: FleetSettingsView.width)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: 580)
     }
 
     private func addHost() {

@@ -196,4 +196,13 @@ let shots =
         : Snapshot.sliceScenes.map { Shot(scene: $0, isDark: true) }
 // No Dock icon and no menu bar: the tool shows no window.
 NSApplication.shared.setActivationPolicy(.accessory)
+if ProcessInfo.processInfo.environment["ORCHARD_PREVIEW"] == "1" {
+    OrchardTheme.orchard.activate()
+    let folder = URL(fileURLWithPath: arguments.first ?? "build/snapshots")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let store = try FleetFixtures.store(for: .twoDevices)
+    guard let bitmap = render(MachinesView(store: store), size: CGSize(width: 384, height: 418), isDark: true),
+          let png = bitmap.representation(using: .png, properties: [:]) else { exit(1) }
+    try png.write(to: folder.appendingPathComponent("machines.png"))
+}
 exit(renderAll(shots, keepTimeline: renderEach || renderWindow, into: URL(fileURLWithPath: arguments.first ?? "build/snapshots")))

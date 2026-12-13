@@ -15,6 +15,7 @@ struct CountStrip: View {
     /// Rule L1: below this content width the counters drop their labels.
     nonisolated static let labelWidth: CGFloat = 620
 
+    @State private var machines = false
     @State private var showsLabels = true
 
     var body: some View {
@@ -61,10 +62,17 @@ struct CountStrip: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            // Rule C5: the device count matters with 2 or more devices only.
-            if devices.count > 1 {
-                DevicesOnline(store: store)
+            Button { machines.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "desktopcomputer")
+                    if showsLabels && !store.isNarrowed { DevicesOnline(store: store) }
+                }
+                .padding(.vertical, 5).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Machines and recent changes")
+            .help("Machines and recent changes")
+            .popover(isPresented: $machines, arrowEdge: .bottom) { MachinesView(store: store) }
         }
         .padding(.horizontal, Tokens.Space.s5)
         // The frame takes the width of the column, not the width of the counters. Reason: with labels the counters

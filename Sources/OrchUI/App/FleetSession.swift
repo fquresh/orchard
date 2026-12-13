@@ -19,6 +19,7 @@ public final class FleetSession {
     private let discovery: TailnetDiscovery
     private let monitor: FleetSystemMonitor
     private let defaults: UserDefaults
+    private var lastReport: TimeInterval = -100
     private var timer: Timer?
     private var deferredStarted = false
     private var attention: AttentionSurfaces?
@@ -91,7 +92,13 @@ public final class FleetSession {
         connections.addLocal(id: .local, driver: localLink)
         let timer = Timer(timeInterval: FleetSession.clockTickSeconds, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.store.frames.tick(nowMs: FleetSession.wallClockMs())
+                guard let self else { return }
+                self.store.frames.tick(nowMs: FleetSession.wallClockMs())
+                let time = ProcessInfo.processInfo.systemUptime
+                if self.defaults.bool(forKey: LocalReport.key), time - self.lastReport >= 15 {
+                    self.lastReport = time
+                    LocalReport.publish(self.store.localReport())
+                }
             }
         }
         timer.tolerance = FleetSession.clockToleranceSeconds

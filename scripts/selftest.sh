@@ -59,7 +59,7 @@ echo \"Test run with 3 tests in 1 suite passed after 0.1 seconds.\""
 realtime_passes() {
     env PATH="$XCODE/swift-logging:$PATH" /bin/bash scripts/test.sh >/dev/null || return 1
     cat "$ARGLOG"
-    local pattern='^OrchTransportTests\.|^OrchUITests\.DaemonLinkTests\b|^OrchUITests\.FleetActionsLinkTests\b|^OrchardDaemonCoreTests\.TerminalFloodTests\b|^OrchUITests\.TerminalFloodTests\b|^OrchardDaemonCoreTests\.AttentionWiringTests\b|^OrchardDaemonCoreTests\.LiveHerdrTermTests\b'
+    local pattern='^OrchTransportTests\.|^OrchUITests\.DaemonLinkTests\b|^OrchUITests\.FleetActionsLinkTests\b|^OrchardDaemonCoreTests\.TerminalFloodTests\b|^OrchUITests\.TerminalFloodTests\b|^OrchardDaemonCoreTests\.AttentionWiringTests\b|^OrchardDaemonCoreTests\.LiveHerdrTermTests\b|^OrchardDaemonCoreTests\.DaemonEndToEndTests\b|^OrchUITests\.PopoverRenderTests\b'
     if [ "$(sed -n 1p "$ARGLOG")" = "test --skip $pattern" ] && [ "$(sed -n 2p "$ARGLOG")" = "test --filter $pattern" ]; then
         echo "realtime passes: OK"
     fi

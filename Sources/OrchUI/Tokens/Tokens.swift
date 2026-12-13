@@ -5,7 +5,7 @@ import SwiftUI
 
 /// One color of the visual language, with a value for the dark and for the light appearance.
 ///
-/// The value follows the appearance of the view that draws it, not a setting of the app.
+/// Orchard supplies its own palette in the standard dark appearance.
 /// With "Increase Contrast" on, the token gives its high contrast value when it has one.
 public nonisolated struct ColorToken: Sendable, Hashable {
     /// The name of the token in, for example `status.needs`.
@@ -31,12 +31,14 @@ public nonisolated struct ColorToken: Sendable, Hashable {
     /// The color for AppKit views. It resolves again when the appearance changes.
     public var nsColor: NSColor {
         let token = self
-        return NSColor(name: NSColor.Name(name)) { appearance in
+        let evergreen = OrchardTheme.evergreen
+        let shade = evergreen ? OrchardTheme.colors[name] ?? dark : dark
+        return NSColor(name: NSColor.Name(evergreen ? "evergreen." + name : name)) { appearance in
             let match = appearance.bestMatch(from: [
                 .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
             ])
             switch match {
-            case .some(.darkAqua): return ColorToken.makeColor(token.dark)
+            case .some(.darkAqua): return ColorToken.makeColor(shade)
             case .some(.accessibilityHighContrastDarkAqua): return ColorToken.makeColor(token.darkHighContrast)
             case .some(.accessibilityHighContrastAqua): return ColorToken.makeColor(token.lightHighContrast)
             default: return ColorToken.makeColor(token.light)

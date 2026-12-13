@@ -43,6 +43,8 @@ REALTIME_SUITES=(
     '^OrchUITests\.TerminalFloodTests\b'
     '^OrchardDaemonCoreTests\.AttentionWiringTests\b'
     '^OrchardDaemonCoreTests\.LiveHerdrTermTests\b'
+    '^OrchardDaemonCoreTests\.DaemonEndToEndTests\b'
+    '^OrchUITests\.PopoverRenderTests\b'
 )
 # One alternation of each entry, for --skip in the parallel pass and --filter in the real-time pass.
 REALTIME="$(IFS='|'; echo "${REALTIME_SUITES[*]}")"

@@ -82,6 +82,7 @@ public struct FleetContentView: View {
 public struct FleetWindowView: View {
     @Bindable var store: FleetStore
     /// `true` when the sidebar has room next to the content and the inspector. It changes only at the threshold.
+    @AppStorage(OrchardTheme.key) private var theme = OrchardTheme.orchard
     @State private var sidebarFits = true
     @State private var didApplyLaunchRules = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,6 +99,7 @@ public struct FleetWindowView: View {
         let _ = FleetTrace.body("FleetWindowView")
         let inspectorOpen = store.isInspectorPresented
         FleetColumnsView(store: store, showsSidebar: !store.isSidebarHidden && sidebarFits)
+            .id(theme)
             .animation(reduceMotion ? nil : .snappy(duration: Motion.panel), value: inspectorOpen)
             .animation(reduceMotion ? nil : .snappy(duration: Motion.panel), value: store.isSidebarHidden)
             .toolbar { FleetToolbar(store: store) }

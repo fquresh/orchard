@@ -19,6 +19,7 @@ let usage = """
     usage: orchctl status|watch|dump|summary [--socket <path> | --host <name or IPv4> [--port <n>]] [--home <path>]
            --names  include project and branch labels in summary only
            orchctl doctor|allow <node-id or host>|tailnet on|off [--home <path>]
+           orchctl fleet|attention|changes
            orchctl hooks print [--orch-hook <path>]
     """
 /// How long orchctl waits for the first full sync. Reason: a local daemon answers in a few ms; 5 s covers a busy machine
@@ -88,6 +89,42 @@ var hostFlag: String?
 var portFlag = tailnetPort
 var toolArguments: [String] = []
 var arguments = Array(CommandLine.arguments.dropFirst())[...]
+if let action = arguments.first, ["fleet", "attention", "changes"].contains(action) {
+    guard arguments.count == 1 else { fail("This command takes no arguments.", code: 64) }
+    let path = URL.homeDirectory.appending(path: ".orchard/fleet.json")
+    let descriptor = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    guard descriptor >= 0 else { fail("Open Orchard and enable Share anonymous fleet status in Settings.", code: 1) }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    var info = stat()
+    let limit = 4 * 1024 * 1024
+    guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+          let data = try? handle.read(upToCount: limit + 1), data.count <= limit,
+          let report = try? JSONValue.parse(Array(data)), report["schema"]?.stringValue == "orchard.fleet.v1",
+          let timestamp = report["captured_ms"]?.intValue,
+          (0...45_000).contains(Date().timeIntervalSince1970 * 1000 - Double(timestamp)),
+          let devices = report["devices"]?.arrayValue else {
+        fail("No fresh report. Open Orchard and enable Share anonymous fleet status in Settings.", code: 1)
+    }
+    var output = report
+    if action == "changes" {
+        output = .object(["captured_ms": .int(timestamp), "changes": report["changes"] ?? .array([])])
+    } else if action == "attention" {
+        let rows: [JSONValue] = devices.map { device in
+            let live = device["live"]?.boolValue == true
+            var row: [String: JSONValue] = ["device": device["device"] ?? .null, "live": .bool(live)]
+            if live, let agents = device["snapshot"]?["agents"]?.arrayValue {
+                row["attention"] = .array(agents.filter {
+                    ["needs_input", "failed", "suspect"].contains($0["state"]?.stringValue ?? "")
+                })
+            }
+            return .object(row)
+        }
+        output = .object(["captured_ms": .int(timestamp), "devices": .array(rows)])
+    }
+    print(String(decoding: output.encoded(), as: UTF8.self))
+    exit(0)
+}
 if arguments.first == "hooks" { printHooks(arguments.dropFirst()) }
 while let argument = arguments.popFirst() {
     switch argument {

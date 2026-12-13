@@ -8,30 +8,29 @@ It's a Mac app that shows the current step, Git branch and context usage for eac
 
 ![Orchard showing a sample fleet across two Macs](docs/dashboard.png)
 
-## Try it
+## Install
 
-You'll need macOS 26 and Swift 6.2 or newer. I've tested it on Apple Silicon with the Xcode Command Line Tools.
+On macOS 26 with Swift 6.2 or newer, quit any running copy of Orchard and run
 
 ```sh
 git clone https://github.com/fquresh/orchard.git
 cd orchard
-./scripts/bundle.sh
-swift build -c release --product orchard
-open build/Orchard.app
-.build/release/orchard --foreground
+./scripts/setup.sh
 ```
 
-Leave that terminal open while you try the app. Press Control-C to stop the background process. The window keeps the last snapshot and marks it stale.
+The script builds the app, installs it in `~/Applications/Orchard`, starts the monitor at login and opens the dashboard. The first build takes a few minutes. The app is signed locally. There’s no notarized download.
 
-If you want to keep using Orchard, stop the foreground process, quit the app and run these commands from the checkout.
+Already have the source? Run `./scripts/setup.sh` from the updated checkout. Your coding agents can keep running. [Try Orchard without installing the login service](docs/setup.md#try-it-without-installing).
 
-```sh
-./scripts/install-local.sh
-./scripts/install-daemon.sh --from "$HOME/Applications/Orchard"
-open ~/Applications/Orchard/Orchard.app
-```
+## Machines and changes
 
-The first script installs the app and command-line tools. The second starts the monitor and registers it with macOS so it runs at login. The app is signed locally. There’s no notarized download.
+Click the computer icon above the cards. Pick a Mac to see its sessions. **Changes** shows up to 100 state transitions observed while Orchard was open. Click a change to inspect the session, or choose **Mark Reviewed** to clear the list. A session becoming ready says nothing about whether its tests passed.
+
+<img src="docs/machines.png" width="384" alt="Two Macs with their working, waiting and failed sessions grouped by coding tool">
+
+A shared worktree notice means two or more working sessions reference the same worktree on one Mac. They might be editing different files. A disconnected Mac shows its last update and contributes no live counts in this panel.
+
+Choose **Orchard**, **Light** or **Dark** in Settings. Orchard is the default.
 
 ## Working on two Macs?
 
@@ -58,6 +57,10 @@ cd ~/Applications/Orchard
 ```
 
 The second command prints a JSON snapshot of one Mac, including dormant sessions. Omit `--names` to hide project and branch names. For all connected Macs, choose **File → Copy Fleet Summary**. [An example and the fields it includes](docs/summary.md).
+
+## Ask another agent
+
+[Hermes and MCP setup](integrations/README.md) explains how to ask which sessions need you. Sharing is off by default. The tools read a local report without names, prompts, commands or network addresses.
 
 ## What runs on your Mac
 

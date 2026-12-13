@@ -15,6 +15,7 @@ import OrchCore
 /// - Data of a daemon is untrusted. An entity that does not decode is not shown, and nothing traps.
 @Observable
 public final class FleetStore {
+    var recentChanges: [RecentChange] = []
     /// Each daemon link, in the order in which the links were added.
     public private(set) var daemons: [DaemonModel] = []
     /// Each agent of the fleet, in the order of arrival. Use `layout` for the display order.
@@ -329,6 +330,7 @@ public final class FleetStore {
         switch entity {
         case .agent(let id, let rev, let record, let digest):
             if let model = entities[daemon.id]?.agents[id] {
+                noteTransition(model, to: record.state)
                 let worktreeChanged = model.record.worktree != record.worktree
                 let changed = model.set(record: record, digest: digest)
                 if model.rev != rev { model.rev = rev }

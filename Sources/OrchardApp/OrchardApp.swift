@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct OrchardApp: App {
+    @AppStorage(OrchardTheme.key) private var theme = OrchardTheme.orchard
     @State private var session: FleetSession
 
     /// Turns off the window restoration of AppKit, then starts the link before the first view.
@@ -17,6 +18,8 @@ struct OrchardApp: App {
     /// The link: the first replica arrives while the window builds.
     init() {
         UserDefaults.standard.register(defaults: [OrchardApp.ignoreStateKey: true])
+        let saved = UserDefaults.standard.string(forKey: OrchardTheme.key) ?? ""
+        (OrchardTheme(rawValue: saved) ?? .orchard).activate()
         let session = FleetSession()
         session.startLink()
         session.waitForFirstReplica()
@@ -29,12 +32,16 @@ struct OrchardApp: App {
     var body: some Scene {
         Window("Orchard", id: "fleet") {
             FleetRoot(session: session)
+                .preferredColorScheme(theme == .light ? .light : .dark)
+                .tint(theme == .orchard ? Tokens.Palette.accentSelection.color : .accentColor)
         }
         .defaultSize(Tokens.Size.windowDefault)
         .commands { FleetCommands(store: session.store) }
 
         Settings {
             FleetSettingsView(store: session.store)
+                .preferredColorScheme(theme == .light ? .light : .dark)
+                .tint(theme == .orchard ? Tokens.Palette.accentSelection.color : .accentColor)
         }
     }
 }

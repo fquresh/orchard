@@ -1,0 +1,8 @@
+name: orchard
+version: 0.1.0
+description: Read the local Orchard dashboard's anonymous status, attention queue and recent state changes.
+provides_tools:
+  - orchard_status
+  - orchard_attention
+  - orchard_project
+  - orchard_changes
