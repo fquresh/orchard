@@ -1,0 +1,13 @@
+.lanes/
+.build/
+build/
+dist/
+.DS_Store
+*.xcuserstate
+.swiftpm/
+.orch/
+.env
+.env.*
+*.log
+*.zip
+*.pem
