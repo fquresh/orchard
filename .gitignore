@@ -11,3 +11,10 @@ dist/
 *.log
 *.zip
 *.pem
+.orchard/
+machine-id
+*.sock
+*.key
+*.p12
+*.pfx
+/config.json

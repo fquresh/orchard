@@ -64,7 +64,7 @@ step smoke
 step processes
 # The smoke step stops its daemon by PID. This step proves that no test and no script left a daemon or an app.
 # It looks only at processes that run a binary of this repo.
-LEFT="$(pgrep -lf "orchard|OrchardApp" | grep -F "$ROOT/" || true)"
+LEFT="$(ps -axo comm= | awk -v root="$ROOT/" 'index($0, root) == 1 && /\/(orchard|OrchardApp)$/' || true)"
 if [ -n "$LEFT" ]; then
     echo "$LEFT"
     fail processes

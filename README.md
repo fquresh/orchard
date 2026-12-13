@@ -33,6 +33,12 @@ open ~/Applications/Orchard/Orchard.app
 
 The first script installs the app and command-line tools. The second starts the monitor and registers it with macOS so it runs at login. The app is signed locally. There’s no notarized download.
 
+## Working on two Macs?
+
+Orchard works on one Mac without Tailscale. If you use Tailscale, Orchard automatically looks for your other devices every minute. **Your Mac keeps incoming connections off by default.**
+
+To see a second Mac’s sessions here, [give this Mac access on the other Mac](docs/setup.md#connect-a-second-mac-with-tailscale). Then press **⌘R** in Orchard. You don’t need to enter an IP address or set up port forwarding.
+
 ## Reading the dashboard
 
 - **⌘1** shows cards. **⌘2** fits more sessions on screen.

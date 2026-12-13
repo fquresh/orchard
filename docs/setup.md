@@ -29,24 +29,37 @@ Review the output. Merge the entries into the existing `hooks` arrays in `~/.cla
 
 If the original request changes or the connection drops, reopen the request before deciding. Use the original terminal if the details are incomplete. Remove the Orchard hook entries before uninstalling.
 
-## A second Mac
+## Connect a second Mac with Tailscale
 
-Install Orchard on the second Mac first. With Tailscale running on both machines, run the following on the Mac you want to monitor. Replace `my-laptop` with the Tailscale name of the Mac you're reading from.
+Say you use Orchard on your laptop and run agents on a desktop. You only need to set up access in one direction.
+
+1. Install Orchard on both Macs using the [login service instructions](../README.md#try-it). Connect both to Tailscale with the same account.
+2. On your **laptop**, open Tailscale and find this Mac’s device name.
+3. On the **desktop**, replace `my-laptop` below with that name and run both commands.
+
+   **Only allow a Mac you trust.** It can respond to supported permission requests. If you only want to share a status report, use **File → Copy Fleet Summary → Hide Project and Branch Names** instead.
+
+   ```sh
+   ~/.orchard/bin/orchctl allow my-laptop
+   ~/.orchard/bin/orchctl tailnet on
+   ```
+
+4. Give the desktop up to 15 seconds to apply the change. On your **laptop**, press **⌘R** in Orchard and check **Settings → Devices**. The desktop’s sessions appear alongside your local ones.
+
+### If the desktop doesn’t appear
+
+Orchard reads the device list from the Tailscale command-line tool and tries to reach online devices on TCP port 23947. Both Macs need to be untagged and have a Tailscale IPv4 address. Discovery skips shared devices and devices owned by another user.
+
+Check that both Macs are awake and connected. On the desktop, run `~/.orchard/bin/orchctl doctor` and check the listener. Keep the output private. It can include device names and network addresses.
+
+### Turn off remote access
+
+On the desktop, run the following commands. The restart closes existing connections and briefly interrupts local monitoring.
 
 ```sh
-~/.orchard/bin/orchctl allow my-laptop
-~/.orchard/bin/orchctl tailnet on
+~/.orchard/bin/orchctl tailnet off
+launchctl kickstart -k "gui/$(id -u)/dev.orchard.service"
 ```
-
-This allows the named device to reach the monitor on TCP port 23947. Only allow a machine you trust to control sessions. For read access alone, send a snapshot instead.
-
-From the laptop, replace `my-worker` with the other Mac's name.
-
-```sh
-~/Applications/Orchard/orchctl summary --host my-worker
-```
-
-Run `~/.orchard/bin/orchctl tailnet off` on the monitored Mac to turn off remote listening. Restart the service to end any existing connections.
 
 ## Uninstall
 
