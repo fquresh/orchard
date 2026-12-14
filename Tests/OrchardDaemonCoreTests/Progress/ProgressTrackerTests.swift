@@ -6,6 +6,21 @@ private func object(_ members: [String: JSONValue]) -> JSONValue { .object(membe
 
 @Suite("ProgressTracker")
 struct ProgressTrackerTests {
+    @Test("model families supply fallback context windows without a generic default")
+    func familyLimits() {
+        let limits: [String: Int64] = [
+            "gpt-4.1-mini": 1_047_576, "gpt-4o": 128_000, "o3": 200_000, "o4-mini": 200_000, "o1": 200_000,
+            "gpt-5": 400_000, "openai/gpt-5-codex": 400_000, "codex-mini": 400_000,
+            "grok-4": 256_000, "grok-3": 131_072, "grok": 131_072, "deepseek-chat": 128_000, "Qwen3": 131_072,
+        ]
+        for (model, expected) in limits {
+            #expect(ContextLimits.limit(model: model, tokens: 123) == expected)
+        }
+        #expect(ContextLimits.limit(model: "gpt-50", tokens: 123) == nil)
+        #expect(ContextLimits.limit(model: "unknown", tokens: 123) == nil)
+    }
+
+
     @Test("check rules know the build and test commands of common tools")
     func checks() {
         for command in [

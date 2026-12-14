@@ -81,6 +81,7 @@ public nonisolated struct AgentCardContent: Equatable, Sendable {
 
     /// The key of the agent.
     public let key: AgentKey
+    public let collision: AgentCollisionInfo?
     /// The state.
     public let state: AgentState
     /// The word of the state, with "?" for low confidence (rule C6).
@@ -139,10 +140,11 @@ public nonisolated struct AgentCardContent: Equatable, Sendable {
     /// Builds the card from clean parts. Pure assembly: no text is cleaned here.
     init(
         key: AgentKey, record: AgentRecord, digest: AgentDigest, place: WorktreeDigest?, attention: [AttentionItem],
-        device: String, isStale: Bool, asOfMs: Int64?
+        device: String, isStale: Bool, asOfMs: Int64?, collision: AgentCollisionInfo? = nil
     ) {
         let style = StateStyle(record.state)
         self.key = key
+        self.collision = collision
         state = record.state
         stateLabel = digest.stateLabel
         substate = digest.substate
@@ -237,6 +239,7 @@ public nonisolated struct AgentCardContent: Equatable, Sendable {
         if isUnread { head.append("not seen") }
         if isMuted { head.append("muted") }
         var sentences = [head.joined(separator: ", ")]
+        if let collision { sentences.append(collision.detailText) }
         switch detail {
         case .request(let text, _): sentences.append("Request: \(text)")
         case .step(let text, let since):
@@ -337,7 +340,7 @@ struct AgentCardView: View, Equatable {
             VStack(alignment: .leading, spacing: Tokens.Space.row) {
                 CardStateRow(
                     state: content.state, label: content.stateLabel, substate: content.substate, isStale: content.isStale,
-                    asOfMs: content.asOfMs, sinceMs: content.sinceMs, clock: clock
+                    asOfMs: content.asOfMs, sinceMs: content.sinceMs, collision: content.collision, clock: clock
                 )
                 .equatable()
                 CardTitleRow(
@@ -421,6 +424,7 @@ private struct CardStateRow: View, Equatable {
     let isStale: Bool
     let asOfMs: Int64?
     let sinceMs: Int64?
+    let collision: AgentCollisionInfo?
     let clock: FleetClock
 
     @Environment(\.colorSchemeContrast) private var contrast
@@ -428,7 +432,7 @@ private struct CardStateRow: View, Equatable {
 
     nonisolated static func == (lhs: CardStateRow, rhs: CardStateRow) -> Bool {
         lhs.state == rhs.state && lhs.label == rhs.label && lhs.substate == rhs.substate && lhs.isStale == rhs.isStale
-            && lhs.asOfMs == rhs.asOfMs && lhs.sinceMs == rhs.sinceMs && lhs.clock === rhs.clock
+            && lhs.collision == rhs.collision && lhs.asOfMs == rhs.asOfMs && lhs.sinceMs == rhs.sinceMs && lhs.clock === rhs.clock
     }
 
     var body: some View {
@@ -448,6 +452,14 @@ private struct CardStateRow: View, Equatable {
             .opacity(isStale ? Tokens.staleOpacity : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: Motion.stateChange), value: state)
             Spacer(minLength: Tokens.Space.s3)
+            if let collision, collision.severity != .sameBranch {
+                let conflict = collision.severity == .overlappingFiles
+                Image(systemName: conflict ? "exclamationmark.triangle.fill" : "arrow.triangle.branch")
+                    .font(Typeface.subStrong)
+                    .foregroundStyle(conflict ? Tokens.Palette.statusFailed.color : Tokens.Palette.statusNeeds.color)
+                    .accessibilityLabel(collision.shortLabel)
+                    .help(collision.detailText)
+            }
             if isStale {
                 StaleMark(asOfMs: asOfMs, clock: clock)
             } else {

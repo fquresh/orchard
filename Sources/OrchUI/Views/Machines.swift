@@ -29,44 +29,61 @@ struct MachineSummary {
     let providers: [(name: String, states: [AgentState])]
     let working: Int
     let attention: Int
+    let projects: Int
+    let highContext: Int
+    let degradedAdapters: [String]
     let sharedTrees: Int
+    let overlappingFiles: Int
 
     init(device: DaemonModel, agents: [AgentModel]) {
         self.device = device
         let live = device.link.isLive ? agents.filter { $0.daemon.id == device.id } : []
         working = live.filter { $0.record.state == .working }.count
         attention = live.filter { StateStyle($0.record.state).isSalient }.count
+        projects = Set(live.compactMap { $0.worktree?.repoRoot ?? $0.record.cwd }.filter { !$0.isEmpty }).count
+        highContext = live.count { agent in
+            let pressure = agent.record.progress?.context?.pressure
+            return pressure == .high || pressure == .critical
+        }
+        let adapters = device.link.isLive ? (device.machine?.adapters ?? []) : []
+        degradedAdapters = adapters.filter { $0.health == .degraded || $0.health == .down }.map(\.name).sorted()
         providers = Dictionary(grouping: live, by: { $0.digest.harness.name }).map { name, models in
             (name: name, states: models.map { $0.record.state })
         }.sorted { $0.name < $1.name }
-        let active = live.filter { $0.record.state == .working }.compactMap { agent in
-            agent.worktree == nil ? nil : agent.record.worktree
-        }.filter { !$0.isEmpty }
-        sharedTrees = Dictionary(grouping: active, by: { $0 }).values.filter { $0.count > 1 }.count
+        let collisions = CollisionDetector.collisions(records: live.map { ($0.key.id, $0.record, $0.worktree) })
+        overlappingFiles = collisions.count { $0.severity == .overlappingFiles }
+        sharedTrees = collisions.count { $0.severity != .sameBranch }
     }
 }
 
 public struct MachinesView: View {
     let store: FleetStore
-    @State private var changes = false
+    private enum Tab { case machines, briefing, changes }
+    @State private var tab: Tab
     @Environment(\.dismiss) private var dismiss
 
-    public init(store: FleetStore) { self.store = store }
+    public init(store: FleetStore) {
+        self.store = store
+        _tab = State(initialValue: store.hasUnreadBriefing ? .briefing : .machines)
+    }
 
     public var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Picker("Overview", selection: $changes) {
-                    Text("Machines").tag(false)
-                    Text("Changes").tag(true)
+        VStack(spacing: Tokens.Space.s4) {
+            HStack(spacing: Tokens.Space.s3) {
+                Picker("Overview", selection: $tab) {
+                    Text("Machines").tag(Tab.machines)
+                    Text("Briefing").tag(Tab.briefing)
+                    Text("Changes").tag(Tab.changes)
                 }.labelsHidden().pickerStyle(.segmented)
                 Button { store.retryNow() } label: {
                     Image(systemName: "arrow.clockwise")
                 }.buttonStyle(.plain).help("Refresh all machines").accessibilityLabel("Refresh all machines")
             }
             ScrollView {
-                VStack(spacing: 10) {
-                    if changes {
+                VStack(spacing: Tokens.Space.s3) {
+                    if tab == .briefing {
+                        BriefingView(store: store)
+                    } else if tab == .changes {
                         history
                     } else {
                         let groups = Dictionary(grouping: store.agents, by: { $0.daemon.id })
@@ -75,28 +92,33 @@ public struct MachinesView: View {
                         }
                         if store.fleetDevices.count <= 1 {
                             Text("Have a second Mac? Connect both to Tailscale and allow this Mac on the other one.")
-                                .font(.callout).foregroundStyle(Tokens.Palette.textSecondary.color)
-                            Link("Set up a second Mac ↗", destination: URL(string: "https://github.com/fquresh/orchard/blob/main/docs/setup.md#connect-a-second-mac-with-tailscale")!)
+                                .font(Typeface.callout).foregroundStyle(Tokens.Palette.textSecondary.color)
+                            Button("Connect a second Mac…") {
+                                dismiss()
+                                store.isTailscaleSetupPresented = true
+                            }
                         }
                     }
                 }
             }
-            HStack {
+            HStack(spacing: Tokens.Space.s3) {
                 Button("All Agents") {
                     store.clearNarrowing()
                     store.scope = .all
                     dismiss()
                 }
                 Spacer()
-                if changes && !store.recentChanges.isEmpty {
-                    Button("Mark Reviewed") { store.recentChanges.removeAll() }
+                if tab != .machines && (!store.changeHistory.events.isEmpty || store.awaySinceMs != nil) {
+                    Button("Mark Reviewed") { store.markChangesReviewed() }
                 } else {
                     SettingsLink { Label("Settings", systemImage: "gearshape") }
                 }
-            }.buttonStyle(.plain).font(.callout)
+            }.buttonStyle(.plain).font(Typeface.callout)
         }
         .foregroundStyle(Tokens.Palette.textPrimary.color)
-        .padding(16).frame(width: 384, height: 418)
+        .font(Typeface.body)
+        .padding(Tokens.Space.s5)
+        .frame(width: Tokens.Size.machines.width, height: Tokens.Size.machines.height)
         .background(Tokens.Palette.bgWindow.color)
     }
 
@@ -107,33 +129,50 @@ public struct MachinesView: View {
             store.showMachine(device.id)
             dismiss()
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
+            VStack(alignment: .leading, spacing: Tokens.Space.row) {
+                HStack(spacing: Tokens.Space.s3) {
                     Image(systemName: device.isRemote ? "desktopcomputer" : "laptopcomputer")
-                    Text(device.name).font(.headline).lineLimit(1)
+                    Text(device.name).font(Typeface.headline).lineLimit(1)
                     Spacer()
                     Text(live ? "Online" : device.link.label)
                         .foregroundStyle(live ? Tokens.Palette.statusReady.color : Tokens.Palette.textSecondary.color)
-                    Image(systemName: "chevron.right").font(.caption)
+                    Image(systemName: "chevron.right").font(Typeface.sub)
                 }
                 if live {
-                    HStack {
+                    HStack(spacing: Tokens.Space.s3) {
                         Text("\(summary.working) working")
                         Text("·")
                         Text(summary.attention == 1 ? "1 needs attention" : "\(summary.attention) need attention")
                             .foregroundStyle(summary.attention > 0 ? Tokens.Palette.statusNeeds.color : Tokens.Palette.textSecondary.color)
+                        Text("·")
+                        Text(summary.projects == 1 ? "1 project" : "\(summary.projects) projects")
                     }
-                    Divider()
+                    if summary.highContext > 0 {
+                        let count = summary.highContext
+                        Label(count == 1 ? "1 agent near its context limit" : "\(count) agents near their context limits",
+                              systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Tokens.Palette.statusNeeds.color)
+                    }
+                    if !summary.degradedAdapters.isEmpty {
+                        Text("Degraded or down: \(summary.degradedAdapters.joined(separator: ", "))")
+                            .foregroundStyle(Tokens.Palette.textSecondary.color)
+                    }
+                    Divider().overlay(Tokens.Palette.borderSubtle.color)
                     ForEach(summary.providers, id: \.name) { provider in
-                        HStack {
+                        HStack(spacing: Tokens.Space.s3) {
                             Text(provider.name).lineLimit(1)
                             Spacer()
                             Text(breakdown(provider.states)).multilineTextAlignment(.trailing)
                                 .foregroundStyle(Tokens.Palette.textSecondary.color)
                         }
                     }
-                    if summary.sharedTrees > 0 {
-                        Label("Multiple agents working in the same worktree", systemImage: "arrow.triangle.branch")
+                    if summary.overlappingFiles > 0 {
+                        let count = summary.overlappingFiles
+                        Label(count == 1 ? "Overlapping edits on 1 workspace" : "Overlapping edits on \(count) workspaces",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Tokens.Palette.statusFailed.color)
+                    } else if summary.sharedTrees > 0 {
+                        Label("Multiple agents working in the same workspace", systemImage: "arrow.triangle.branch")
                             .foregroundStyle(Tokens.Palette.statusNeeds.color)
                     }
                     if device.undecodableCount > 0 { Text("Some records couldn’t be read") }
@@ -143,9 +182,9 @@ public struct MachinesView: View {
                     Text("Waiting for the first update")
                 }
             }
-            .font(.callout).monospacedDigit()
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tokens.Palette.bgRaised.color, in: RoundedRectangle(cornerRadius: 12))
+            .font(Typeface.calloutDigits)
+            .padding(Tokens.Space.s4).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Tokens.Palette.bgRaised.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).help("Show agents on \(device.name)")
     }
@@ -158,14 +197,26 @@ public struct MachinesView: View {
         }.joined(separator: " · ")
     }
 
-    @ViewBuilder private var history: some View {
-        Text("Up to 100 observed changes since launch or your last review. Times are local.")
-            .font(.callout).foregroundStyle(Tokens.Palette.textSecondary.color)
-        if store.recentChanges.isEmpty {
-            Text("No new state changes").padding()
+    private func description(of change: ChangeEvent) -> String {
+        let state = StateStyle(change.after).label
+        switch change.kind {
+        case .stateTransition: return change.before.map { StateStyle($0).label + " → " + state } ?? state
+        case .sessionArrived: return "Session arrived · " + state
+        case .sessionEnded: return "Session ended"
+        case .checkPassed: return "Check passed"
+        case .checkFailed: return "Check failed"
+        case .contextPressure: return change.pressure == .critical ? "Critical context use" : "High context use"
         }
-        ForEach(store.recentChanges.reversed()) { change in
-            let model = store.agent(change.key)
+    }
+
+    @ViewBuilder private var history: some View {
+        Text("Up to 200 changes since your last review. Times are local.")
+            .font(Typeface.callout).foregroundStyle(Tokens.Palette.textSecondary.color)
+        if store.changeHistory.events.isEmpty {
+            Text("No new changes").padding(Tokens.Space.s5)
+        }
+        ForEach(store.changeHistory.events.reversed().sorted { $0.atMs > $1.atMs }) { change in
+            let model = store.agent(change.agentKey)
             let style = StateStyle(change.after)
             Button {
                 guard let model else { return }
@@ -175,19 +226,19 @@ public struct MachinesView: View {
                 store.openInspector()
                 dismiss()
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
+                VStack(alignment: .leading, spacing: Tokens.Space.s2) {
+                    HStack(spacing: Tokens.Space.s3) {
                         Text(model?.title ?? "Session no longer listed").lineLimit(1)
                         Spacer()
-                        Text(Date(timeIntervalSince1970: Double(change.time) / 1000), style: .time)
+                        Text(Date(timeIntervalSince1970: Double(change.atMs) / 1000), style: .time)
                     }
-                    HStack {
-                        Text(StateStyle(change.before).label + " → " + style.label)
+                    HStack(spacing: Tokens.Space.s3) {
+                        Text(description(of: change))
                             .foregroundStyle(ColorToken.status(style.hue).color)
                         Spacer()
                         Text(model?.daemon.name ?? "").lineLimit(1)
-                    }.font(.caption)
-                }.padding(10).background(Tokens.Palette.bgRaised.color, in: RoundedRectangle(cornerRadius: 10))
+                    }.font(Typeface.sub)
+                }.padding(Tokens.Space.s4).background(Tokens.Palette.bgRaised.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
             }.buttonStyle(.plain).disabled(model == nil)
         }
     }

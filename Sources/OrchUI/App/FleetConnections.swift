@@ -13,6 +13,7 @@ public nonisolated enum FleetSystemEvent: Sendable, Equatable {
     case willSleep
     /// The Mac woke up (`NSWorkspace.didWakeNotification`).
     case didWake
+    case screenLocked, screenUnlocked
     /// The network path changed. `satisfied` is `true` when a path to the network exists now.
     case pathChanged(satisfied: Bool)
 }
@@ -75,6 +76,8 @@ public final class FleetConnections {
     /// Reacts to an event of the Mac.
     public func handle(_ event: FleetSystemEvent) {
         switch event {
+        case .screenLocked, .screenUnlocked:
+            break
         case .willSleep:
             for driver in allDrivers { driver.willSleep() }
         case .didWake:
@@ -208,6 +211,7 @@ public final class TailnetDiscovery {
 /// so it gives no event. Each later value with another status or other interfaces gives one event.
 public final class FleetSystemMonitor {
     private let handler: (FleetSystemEvent) -> Void
+    private var screenObservers: [NSObjectProtocol] = []
     private var observers: [NSObjectProtocol] = []
     private var pathMonitor: NWPathMonitor?
     private let queue = DispatchQueue(label: "dev.orchard.app.path")
@@ -229,6 +233,16 @@ public final class FleetSystemMonitor {
             center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.handler(.didWake) }
             })
+        let distributed = DistributedNotificationCenter.default()
+        let notifications: [(String, FleetSystemEvent)] = [
+            ("com.apple.screenIsLocked", .screenLocked), ("com.apple.screenIsUnlocked", .screenUnlocked),
+        ]
+        for (name, event) in notifications {
+            screenObservers.append(
+                distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.handler(event) }
+                })
+        }
         let monitor = NWPathMonitor()
         let last = Mutex<String?>(nil)
         monitor.pathUpdateHandler = { [weak self] path in
@@ -249,6 +263,8 @@ public final class FleetSystemMonitor {
     public func stop() {
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         observers = []
+        for observer in screenObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        screenObservers = []
         pathMonitor?.cancel()
         pathMonitor = nil
     }

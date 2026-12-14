@@ -1,5 +1,6 @@
 #!/bin/bash
-# Wraps the SwiftPM binary into build/Orchard.app, signs it ad hoc and verifies the signature.
+# Wraps the SwiftPM binary into build/Orchard.app and verifies its signature.
+# Set ORCHARD_SIGN_IDENTITY for Developer ID signing. The default is ad hoc.
 # It needs Command Line Tools only. It does not need Xcode.app.
 #
 # Usage: ./scripts/bundle.sh [--config release|debug] [--no-build] [--out <dir>]
@@ -17,7 +18,11 @@ OUT_DIR="build"
 DO_BUILD="true"
 # The minimum system of the package.
 MIN_MACOS="26.0"
-VERSION="0.1.0"
+VERSION=""
+if [ -f VERSION ]; then
+    VERSION="$(tr -d '[:space:]' < VERSION)"
+fi
+VERSION="${VERSION:-0.2.0}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -107,8 +112,11 @@ PLIST
 printf 'APPL????' > "$STAGE/Contents/PkgInfo"
 plutil -lint "$STAGE/Contents/Info.plist"
 
-# Ad hoc signature. `-` is the ad hoc identity. No certificate is necessary.
-codesign --force --deep --sign - --identifier "$IDENTIFIER" "$STAGE"
+if [ -n "${ORCHARD_SIGN_IDENTITY:-}" ]; then
+    codesign --force --deep --options runtime --timestamp --sign "$ORCHARD_SIGN_IDENTITY" --identifier "$IDENTIFIER" "$STAGE"
+else
+    codesign --force --deep --sign - --identifier "$IDENTIFIER" "$STAGE"
+fi
 codesign --verify --deep --strict --verbose=2 "$STAGE"
 
 # The signature must carry the bundle identifier.

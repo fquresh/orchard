@@ -142,6 +142,33 @@ nonisolated enum SummaryChange: Int, Comparable {
     static func < (lhs: SummaryChange, rhs: SummaryChange) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
+public nonisolated struct AgentCollisionInfo: Sendable, Equatable {
+    public var severity: CollisionSeverity
+    public var peerTitles: [String]
+    public var overlappingFiles: [String]
+    public var branch: String?
+
+    public var shortLabel: String {
+        switch severity {
+        case .overlappingFiles: "File conflict"
+        case .sharedWorkspace: "Shared worktree"
+        case .sameBranch: "Same branch"
+        }
+    }
+
+    public var detailText: String {
+        let peers = peerTitles.joined(separator: ", ")
+        switch severity {
+        case .overlappingFiles:
+            return "Potential file conflict with \(peers) in \(overlappingFiles.joined(separator: ", "))"
+        case .sharedWorkspace:
+            return "Sharing a workspace with \(peers)"
+        case .sameBranch:
+            return "On the same branch as \(peers) in separate worktrees"
+        }
+    }
+}
+
 /// One agent, as the UI shows it. One object for each agent of the fleet.
 ///
 /// Guarantees:
@@ -182,6 +209,7 @@ public final class AgentModel: Identifiable {
         else { return nil }
         return "\(daemon.connectionID.uuidString)/\(attentionID.uuidString)"
     }
+    public internal(set) var collision: AgentCollisionInfo?
     /// What a card and a table row show. It changes only when one of its values changes.
     public private(set) var card: AgentCardContent
     /// `true` while the agent has the selection. The store sets it on the old and the new selection only.
@@ -227,7 +255,7 @@ public final class AgentModel: Identifiable {
     func refresh() -> SummaryChange {
         let next = AgentCardContent(
             key: key, record: record, digest: digest, place: place, attention: attention, device: daemon.name,
-            isStale: !daemon.link.isLive, asOfMs: daemon.dataAsOfMs)
+            isStale: !daemon.link.isLive, asOfMs: daemon.dataAsOfMs, collision: collision)
         if next != card { card = next }
         let summary = AgentModel.summary(key: key, record: record, digest: digest, place: place, daemon: daemon)
         guard summary != self.summary else { return .none }

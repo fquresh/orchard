@@ -96,6 +96,9 @@ public final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private func showPopover() {
         guard let popover, let button = statusItem?.button, let hostingView else { return }
+        let saved = UserDefaults.standard.string(forKey: OrchardTheme.key) ?? ""
+        let currentTheme = OrchardTheme(rawValue: saved) ?? .orchard
+        popover.appearance = NSAppearance(named: currentTheme == .light ? .aqua : .darkAqua)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // The keys go to the list, not to a button.
         hostingView.window?.makeFirstResponder(hostingView)

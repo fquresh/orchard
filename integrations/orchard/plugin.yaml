@@ -1,5 +1,9 @@
 name: orchard
-version: 0.1.0
+version: 0.2.0
+author: orchard
+license: MIT
+homepage: https://github.com/fquresh/orchard
+read_only: true
 description: Read the local Orchard dashboard's anonymous status, attention queue and recent state changes.
 provides_tools:
   - orchard_status

@@ -15,12 +15,18 @@ public struct FleetCommands: Commands {
         // Control-Command-S shows or hides the sidebar. Control-Command-I shows or hides the inspector.
         // The window places its own columns (WindowColumns), so the system commands of a split view do not reach it.
         CommandGroup(after: .sidebar) {
+            Button("Machines & Catch-Up") { store.isMachinesPresented.toggle() }
+                .keyboardShortcut("m", modifiers: [.shift, .command])
             Button(store.isSidebarHidden ? "Show Sidebar" : "Hide Sidebar") { store.isSidebarHidden.toggle() }
                 .keyboardShortcut("s", modifiers: [.control, .command])
             Button(store.isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
                 store.isInspectorPresented.toggle()
             }
             .keyboardShortcut("i", modifiers: [.control, .command])
+        }
+        CommandGroup(replacing: .help) {
+            Button("Welcome & Setup Guide…") { store.isOnboardingPresented = true }
+            Button("Connect a Second Mac…") { store.isTailscaleSetupPresented = true }
         }
         CommandGroup(replacing: .newItem) {
             Menu("Copy Fleet Summary") {
@@ -100,6 +106,7 @@ public struct FleetSettingsView: View {
     let store: FleetStore
     @AppStorage(FleetPreferences.viewModeKey) private var launchMode = FleetViewMode.cards.rawValue
     @AppStorage(LocalReport.key) private var shareReport = false
+    @Environment(\.openWindow) private var openWindow
     @State private var newHost = ""
 
     /// The width of the settings window. Reason: fits the socket path of a test directory in one line.
@@ -122,6 +129,10 @@ public struct FleetSettingsView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section("Devices") {
+                Button("Guided Tailscale Setup…") {
+                    openWindow(id: "fleet")
+                    store.isTailscaleSetupPresented = true
+                }
                 ForEach(store.devices) { daemon in
                     LabeledContent(daemon.name) {
                         VStack(alignment: .trailing, spacing: Tokens.Space.s1) {

@@ -6,6 +6,39 @@ import Testing
 /// The engine opens and closes items as the agent records change over time.
 @Suite("Attention engine")
 struct AttentionEngineTests {
+    @Test("the daemon uses flat process CPU to report a high-confidence stall")
+    func daemonCPUStall() throws {
+        let home = AgentHome()
+        home.dir.makeDir(".hermes")
+        let now = Double(home.now) / 1_000
+        HermesFixture.create(
+            home.dir.sub(".hermes/state.db"),
+            sessions: [.init(id: "silent", title: "Silent", startedS: now, activityS: now, activity: "thinking")],
+            messages: [], leases: [("silent", "pid=1504:turn=1")])
+        home.startAgent("hermes", pid: 1_504, arguments: ["python3", "/Users/dev/.hermes/hermes-agent/run.py"])
+        home.lister.setCPU(pid: 1_504, ms: 123)
+        let session = HermesAdapter(home: home.home, census: home.census, clock: home.clock)
+        let process = ProcessAdapter(census: home.census)
+        let live = try #require(session.refresh().observations.first)
+        #expect(live.claim.state == .working)
+        #expect(live.facts.cpuMs == 123)
+        #expect(process.refresh().observations.first?.facts.cpuMs == 123)
+        let engine = DaemonEngine(
+            machine: .init(id: "machine", host: "test", os: "test"),
+            adapters: [session, process], git: nil, clock: home.clock)
+        _ = engine.tick()
+        home.clock.advance(ms: AttentionThresholds.stallMs + 1)
+        for change in engine.tick().changes {
+            guard case .put(let key, let fields) = change, key.kind == EntityKind.attention,
+                fields["agent"] == "hermes:silent", fields["request"]?["rule"] == "stall"
+            else { continue }
+            #expect(fields["confidence"] == "high")
+            return
+        }
+        Issue.record("Missing stall for the silent Hermes session")
+    }
+
+
     @Test("a permission request opens a blocked item with its actions, and the item closes when the request ends")
     func permission() {
         let engine = Rig()

@@ -15,11 +15,11 @@ struct CountStrip: View {
     /// Rule L1: below this content width the counters drop their labels.
     nonisolated static let labelWidth: CGFloat = 620
 
-    @State private var machines = false
     @State private var showsLabels = true
 
     var body: some View {
         let _ = FleetTrace.body("CountStrip")
+        @Bindable var store = store
         let counts = store.counts
         let devices = store.fleetDevices
         HStack(spacing: Tokens.Space.s3) {
@@ -62,17 +62,22 @@ struct CountStrip: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            Button { machines.toggle() } label: {
+            Button { store.isMachinesPresented.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "desktopcomputer")
+                    if store.hasUnreadBriefing {
+                        Circle().fill(Tokens.Palette.accentSelection.color)
+                            .frame(width: Tokens.Space.row, height: Tokens.Space.row)
+                    }
                     if showsLabels && !store.isNarrowed { DevicesOnline(store: store) }
                 }
                 .padding(.vertical, 5).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Machines and recent changes")
-            .help("Machines and recent changes")
-            .popover(isPresented: $machines, arrowEdge: .bottom) { MachinesView(store: store) }
+            .accessibilityLabel("Machines and catch-up")
+            .accessibilityValue(store.hasUnreadBriefing ? "Unread briefing" : "")
+            .help("Machines & Catch-Up (⇧⌘M)")
+            .popover(isPresented: $store.isMachinesPresented, arrowEdge: .bottom) { MachinesView(store: store) }
         }
         .padding(.horizontal, Tokens.Space.s5)
         // The frame takes the width of the column, not the width of the counters. Reason: with labels the counters
@@ -230,7 +235,7 @@ struct DevicesOnline: View {
                 .font(Typeface.subDigits)
                 .lineLimit(1)
         }
-        .foregroundStyle(live < total ? Tokens.Palette.textSecondary.color : Tokens.Palette.textSecondary.color)
+        .foregroundStyle(live < total ? Tokens.Palette.statusNeeds.color : Tokens.Palette.textSecondary.color)
         // It truncates in a narrow column instead of pushing the strip past the column edge.
         .layoutPriority(-1)
         .help(DevicesOnline.text(live: live, total: total))

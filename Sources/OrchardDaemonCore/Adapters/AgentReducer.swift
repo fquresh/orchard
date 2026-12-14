@@ -11,6 +11,8 @@ public struct ReducerOutput: Sendable, Equatable {
     public var conflicts: [String] = []
     /// The count of times that the reducer dropped, because they were outside the plausible window.
     public var droppedTimes = 0
+    /// CPU counters stay local to the daemon.
+    public var cpuMsByAgent: [String: Int64] = [:]
 }
 
 /// Merges the observations of each adapter into `agent` entities.
@@ -67,6 +69,7 @@ public struct AgentReducer {
     /// `now` drives the hold timer. `wallMs` drives the 24 h rule and the fallback of `since`.
     public mutating func reduce(_ observations: [AgentObservation], now: Instant, wallMs: Int64) -> ReducerOutput {
         var agents: [String: AgentRecord] = [:]
+        var cpuMsByAgent: [String: Int64] = [:]
         var wake: Instant?
         var conflicts: [String] = []
         var droppedTimes = 0
@@ -85,6 +88,7 @@ public struct AgentReducer {
                 continue
             }
             let facts = Self.mergeFacts(members)
+            cpuMsByAgent[id] = facts.cpuMs
             let seenAt = seenAtMs[id]
             let picked = Self.pickClaim(members)
             let claim = Self.applyIdleRules(picked, turnEndedMs: facts.turnEndedMs, seenAtMs: seenAt, wallMs: wallMs)
@@ -139,7 +143,7 @@ public struct AgentReducer {
 
         tracks = tracks.filter { agents[$0.key] != nil }
         seenAtMs = seenAtMs.filter { agents[$0.key] != nil }
-        return ReducerOutput(agents: agents, wakeAt: wake, conflicts: conflicts.sorted(), droppedTimes: droppedTimes)
+        return ReducerOutput(agents: agents, wakeAt: wake, conflicts: conflicts.sorted(), droppedTimes: droppedTimes, cpuMsByAgent: cpuMsByAgent)
     }
 
     /// Drops each time of an observation that is outside the plausible window, and counts it.
@@ -252,6 +256,7 @@ public struct AgentReducer {
             merged.turnEndedMs = merged.turnEndedMs ?? facts.turnEndedMs
             merged.tokens = merged.tokens ?? facts.tokens
             merged.pid = merged.pid ?? facts.pid
+            if let cpu = facts.cpuMs, cpu >= 0 { merged.cpuMs = max(merged.cpuMs ?? 0, cpu) }
             merged.locator = merged.locator ?? facts.locator
             merged.lastEventMs = merged.lastEventMs ?? facts.lastEventMs
             merged.progress = merged.progress ?? facts.progress

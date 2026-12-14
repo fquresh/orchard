@@ -38,6 +38,7 @@ nonisolated enum PopoverMetrics {
 
 /// The content of the popover.
 public struct AttentionPopoverView: View {
+    @AppStorage(OrchardTheme.key) private var theme = OrchardTheme.orchard
     let model: AttentionQueueModel
     let now: Date?
     let openFleet: (() -> Void)?
@@ -68,6 +69,10 @@ public struct AttentionPopoverView: View {
             footer
         }
         .frame(width: PopoverMetrics.width, height: PopoverMetrics.height(rows: model.rows.count))
+        .preferredColorScheme(theme == .light ? .light : .dark)
+        .tint(theme == .orchard ? Tokens.Palette.accentSelection.color : .accentColor)
+        .background(Tokens.Palette.bgWindow.color)
+        .id(theme)
     }
 
     private var header: some View {

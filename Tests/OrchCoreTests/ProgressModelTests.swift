@@ -6,6 +6,19 @@ import Testing
 
 @Suite("AgentProgress model")
 struct ProgressModelTests {
+    @Test("context pressure starts at the inclusive 80% and 90% boundaries")
+    func contextPressure() {
+        typealias Use = AgentProgress.ContextUse
+        #expect(Use(tokens: 79, limit: 100).pressure == .normal)
+        #expect(Use(tokens: 80, limit: 100).pressure == .high)
+        #expect(Use(tokens: 89, limit: 100).pressure == .high)
+        #expect(Use(tokens: 90, limit: 100).pressure == .critical)
+        #expect(Use(tokens: 110, limit: 100).pressure == .critical)
+        #expect(Use(tokens: 90).pressure == nil)
+        #expect(Use(tokens: 90, limit: 0).pressure == nil)
+    }
+
+
     static let full = AgentProgress(
         goal: "Fix the login test", request: "Now run the tests",
         plan: AgentProgress.Plan(

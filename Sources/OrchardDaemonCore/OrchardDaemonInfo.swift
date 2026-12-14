@@ -5,5 +5,5 @@ public enum OrchardDaemonInfo {
     /// The name of the daemon binary.
     public static let name = "orchard"
     /// The version that `welcome.daemon.version` and the `machine` entity carry.
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
 }

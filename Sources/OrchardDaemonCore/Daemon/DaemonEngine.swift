@@ -112,7 +112,7 @@ public final class DaemonEngine {
 
         if let tailnetHealth = tailnet.health { health.append(tailnetHealth) }
         let wallMs = clock.wallMs()
-        let attentionRecords = evaluateAttention(&output.agents, worktrees: git?.worktrees ?? [:], wallMs: wallMs)
+        let attentionRecords = evaluateAttention(&output.agents, cpuMsByAgent: output.cpuMsByAgent, worktrees: git?.worktrees ?? [:], wallMs: wallMs)
         if let due = attentionWake(output.agents, wallMs: wallMs) { wake = min(wake ?? due, due) }
         lastAgents = output.agents
         var changes: [Change] = []
@@ -181,13 +181,13 @@ public final class DaemonEngine {
     /// A snoozed or muted item is not published: the app shows and counts only the items that need the user now.
     /// The agent record carries the mute and the snooze in its flags, so the inspector can say why an item is hidden.
     private func evaluateAttention(
-        _ agents: inout [String: AgentRecord], worktrees: [String: WorktreeRecord], wallMs: Int64
+        _ agents: inout [String: AgentRecord], cpuMsByAgent: [String: Int64], worktrees: [String: WorktreeRecord], wallMs: Int64
     ) -> [(String, AttentionRecord)] {
         let observations = agents.keys.sorted().compactMap { id -> AttentionObservation? in
             guard let agent = agents[id] else { return nil }
-            // cpuMs, terminalTail, childProcess and toolCalls need the process table, the pane text and the tool call
-            // events of each agent. They are not wired yet, so the stall rule reads `lastEventMs` only.
-            return AttentionObservation(agent: id, record: agent, worktree: agent.worktree.flatMap { worktrees[$0] })
+            // Without a process sample the stall rule falls back to event silence alone.
+            return AttentionObservation(
+                agent: id, record: agent, worktree: agent.worktree.flatMap { worktrees[$0] }, cpuMs: cpuMsByAgent[id])
         }
         _ = attention.evaluate(observations, nowMs: wallMs)
         let queue = attention.queue(nowMs: wallMs)

@@ -61,6 +61,9 @@ private struct FleetRoot: View {
                 let openWindow = openWindow
                 session.store.launch.afterFirstFleetFrame {
                     session.startDeferred()
+                    if OnboardingPreferences.shouldShowOnLaunch() {
+                        session.store.isOnboardingPresented = true
+                    }
                     session.startAttention {
                         openWindow(id: "fleet")
                         NSApp.activate()

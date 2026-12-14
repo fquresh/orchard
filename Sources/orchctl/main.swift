@@ -19,7 +19,8 @@ let usage = """
     usage: orchctl status|watch|dump|summary [--socket <path> | --host <name or IPv4> [--port <n>]] [--home <path>]
            --names  include project and branch labels in summary only
            orchctl doctor|allow <node-id or host>|tailnet on|off [--home <path>]
-           orchctl fleet|attention|changes
+           orchctl fleet|attention|projects [--home <path>]
+           orchctl changes [--since <duration>] [--home <path>]
            orchctl hooks print [--orch-hook <path>]
     """
 /// How long orchctl waits for the first full sync. Reason: a local daemon answers in a few ms; 5 s covers a busy machine
@@ -81,6 +82,141 @@ func printHooks(_ rest: ArraySlice<String>) -> Never {
     exit(0)
 }
 
+func durationMs(_ value: String) -> Int64? {
+    let units: [Character: Int64] = ["s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000]
+    let digits = value.dropLast()
+    guard let suffix = value.last, let scale = units[suffix],
+          digits.utf8.allSatisfy({ (48...57).contains($0) }),
+          let count = Int64(digits), count > 0, count <= Int64.max / scale else { return nil }
+    return count * scale
+}
+
+// Rebuild even the full fleet response so extra fields in a local file cannot escape.
+private enum ReportView {
+    static let providers: Set<String> = [
+        "claude-code", "hermes", "omp", "pi", "antigravity", "grok", "gemini-cli", "codex",
+        "opencode", "aider", "cursor-agent", "amp", "droid", "goose",
+    ]
+    static let kinds = ["state_transition", "session_arrived", "session_ended", "check_passed",
+                        "check_failed", "context_pressure"]
+    static let activities = ["reading", "editing", "writing", "running", "searching", "listing", "fetching",
+                             "updating", "asking", "presenting", "using", "thinking", "waiting"]
+
+    static func numbers(_ source: JSONValue, _ keys: [String]) -> [String: JSONValue] {
+        var result: [String: JSONValue] = [:]
+        for key in keys {
+            if case let .int(value)? = source[key], value >= 0 { result[key] = .int(value) }
+        }
+        return result
+    }
+
+    static func state(_ value: JSONValue?) -> JSONValue {
+        let state = AgentState(wireValue: value?.stringValue ?? "")
+        return .string(state.isRecognized ? state.wireValue : "unknown")
+    }
+
+    static func provider(_ value: JSONValue?) -> JSONValue {
+        let name = value?.stringValue ?? ""
+        return .string(providers.contains(name) ? name : "other")
+    }
+
+    static func change(_ event: JSONValue, cutoff: Int64) -> JSONValue? {
+        var row = numbers(event, ["at_ms", "device", "project"])
+        guard let time = row["at_ms"]?.intValue, time >= cutoff else { return nil }
+        row["after"] = state(event["after"])
+        if let before = event["before"] { row["before"] = state(before) }
+        if let name = event["provider"] { row["provider"] = provider(name) }
+        if let kind = event["kind"]?.stringValue, kinds.contains(kind) { row["kind"] = .string(kind) }
+        if let pressure = event["pressure"]?.stringValue, ["high", "critical"].contains(pressure) {
+            row["pressure"] = .string(pressure)
+        }
+        return .object(row)
+    }
+
+    static func agent(_ source: JSONValue, full: Bool) -> JSONValue {
+        var row = numbers(source, ["project", "context_tokens", "context_limit", "last_event_ms", "since_ms"])
+        row["state"] = state(source["state"])
+        row["provider"] = provider(source["provider"])
+        let dormant = source["dormant"]?.boolValue == true
+        if dormant || !full { row["dormant"] = .bool(dormant) }
+        if let confidence = source["confidence"]?.stringValue, ["high", "medium", "low"].contains(confidence) {
+            row["confidence"] = .string(confidence)
+        }
+        if let pressure = source["context_pressure"]?.stringValue, ["high", "critical"].contains(pressure) {
+            row["context_pressure"] = .string(pressure)
+        }
+        if full {
+            row.merge(numbers(source, ["plan_done", "plan_total"])) { first, _ in first }
+            if let text = source["activity"]?.stringValue, activities.contains(text) { row["activity"] = .string(text) }
+            if let text = source["substate"]?.stringValue, AgentSubstate(wireValue: text).isRecognized {
+                row["substate"] = .string(text)
+            }
+        }
+        return .object(row)
+    }
+
+    static func projects(_ agents: [JSONValue]) -> JSONValue {
+        let groups = Dictionary(grouping: agents, by: { $0["project"]?.intValue ?? 0 })
+        return .array(groups.keys.sorted().filter { $0 > 0 }.map { project in
+            let sessions = groups[project, default: []]
+            var counts: [String: Int64] = [:]
+            for session in sessions { counts[session["state"]?.stringValue ?? "unknown", default: 0] += 1 }
+            let names = Set(sessions.compactMap { $0["provider"]?.stringValue })
+            let dormant = sessions.count { $0["dormant"]?.boolValue == true }
+            var row: [String: JSONValue] = [
+                "project": .int(project), "sessions": .int(Int64(sessions.count)), "dormant": .int(Int64(dormant)),
+                "counts": .object(counts.mapValues(JSONValue.int)), "providers": .array(names.sorted().map(JSONValue.string)),
+            ]
+            let pressures = sessions.compactMap { $0["context_pressure"]?.stringValue }
+            if let maximum = ["critical", "high"].first(where: pressures.contains) {
+                row["max_context_pressure"] = .string(maximum)
+            }
+            return .object(row)
+        })
+    }
+
+    static func device(_ source: JSONValue, action: String) -> JSONValue {
+        let live = source["live"]?.boolValue == true
+        let full = action == "fleet"
+        var row = numbers(source, ["device"])
+        row["live"] = .bool(live)
+        let key = live ? "snapshot" : "last_known"
+        let unreadable = numbers(source, ["unreadable_entities"])["unreadable_entities"] ?? .int(0)
+        if full {
+            row["local"] = .bool(source["local"]?.boolValue == true)
+            row["unreadable_entities"] = unreadable
+        } else if !live { return .object(row) }
+        guard let snapshot = source[key] else { return .object(row) }
+        let agents = (snapshot["agents"]?.arrayValue ?? []).map { agent($0, full: full) }
+        if action == "projects" {
+            row["projects"] = projects(agents)
+            return .object(row)
+        }
+        var summary: [String: JSONValue] = [:]
+        if let collisions = snapshot["collisions"], collisions.objectValue != nil {
+            summary["collisions"] = .object(numbers(collisions, ["overlapping_files", "shared_workspace", "same_branch"]))
+        }
+        if full {
+            for (field, value) in numbers(snapshot, ["captured_ms", "records", "unreadable_records", "dormant"]) {
+                summary[field] = value
+            }
+            summary["schema"] = "orchard.summary.v1"
+            summary["agents"] = .array(agents)
+            if let counts = snapshot["counts"] {
+                summary["counts"] = .object(numbers(counts, AgentState.knownCases.map { $0.wireValue }))
+            }
+            row[key] = .object(summary)
+        } else {
+            row["unreadable"] = unreadable
+            row["collisions"] = summary["collisions"]
+            row["agents"] = .array(agents.filter {
+                ["needs_input", "failed", "suspect"].contains($0["state"]?.stringValue ?? "")
+            })
+        }
+        return .object(row)
+    }
+}
+
 var verb: String?
 var includeNames = false
 var socketFlag: String?
@@ -89,39 +225,51 @@ var hostFlag: String?
 var portFlag = tailnetPort
 var toolArguments: [String] = []
 var arguments = Array(CommandLine.arguments.dropFirst())[...]
-if let action = arguments.first, ["fleet", "attention", "changes"].contains(action) {
-    guard arguments.count == 1 else { fail("This command takes no arguments.", code: 64) }
-    let path = URL.homeDirectory.appending(path: ".orchard/fleet.json")
+if let action = arguments.first, ["fleet", "attention", "changes", "projects"].contains(action) {
+    arguments = arguments.dropFirst()
+    var since: Int64?
+    while let flag = arguments.popFirst() {
+        guard let value = arguments.popFirst(), !value.isEmpty, !value.hasPrefix("-") else { fail(usage, code: 64) }
+        if flag == "--home", homeFlag == nil {
+            homeFlag = value
+        } else if flag == "--since", action == "changes", since == nil, let duration = durationMs(value) {
+            since = duration
+        } else { fail(usage, code: 64) }
+    }
+    let override = homeFlag ?? ProcessInfo.processInfo.environment["ORCHARD_HOME"] ?? ""
+    let directory = URL(fileURLWithPath: override.isEmpty ? NSHomeDirectory() + "/.orchard" : override, isDirectory: true)
+    var dirInfo = stat()
+    guard stat(directory.path, &dirInfo) == 0, dirInfo.st_mode & S_IFMT == S_IFDIR,
+          dirInfo.st_uid == getuid(), dirInfo.st_mode & 0o022 == 0 else {
+        fail("No usable report directory. Check Orchard settings and directory permissions.", code: 1)
+    }
+    let path = directory.appending(path: "fleet.json")
     let descriptor = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard descriptor >= 0 else { fail("Open Orchard and enable Share anonymous fleet status in Settings.", code: 1) }
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     var info = stat()
     let limit = 4 * 1024 * 1024
     guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-          info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+          info.st_uid == getuid(), info.st_mode & 0o077 == 0, (0...limit).contains(Int(info.st_size)),
           let data = try? handle.read(upToCount: limit + 1), data.count <= limit,
           let report = try? JSONValue.parse(Array(data)), report["schema"]?.stringValue == "orchard.fleet.v1",
-          let timestamp = report["captured_ms"]?.intValue,
-          (0...45_000).contains(Date().timeIntervalSince1970 * 1000 - Double(timestamp)),
+          case let .int(timestamp)? = report["captured_ms"], timestamp >= 0,
+          (-5_000.0...45_000.0).contains(Date().timeIntervalSince1970 * 1000 - Double(timestamp)),
           let devices = report["devices"]?.arrayValue else {
         fail("No fresh report. Open Orchard and enable Share anonymous fleet status in Settings.", code: 1)
     }
-    var output = report
-    if action == "changes" {
-        output = .object(["captured_ms": .int(timestamp), "changes": report["changes"] ?? .array([])])
-    } else if action == "attention" {
-        let rows: [JSONValue] = devices.map { device in
-            let live = device["live"]?.boolValue == true
-            var row: [String: JSONValue] = ["device": device["device"] ?? .null, "live": .bool(live)]
-            if live, let agents = device["snapshot"]?["agents"]?.arrayValue {
-                row["attention"] = .array(agents.filter {
-                    ["needs_input", "failed", "suspect"].contains($0["state"]?.stringValue ?? "")
-                })
-            }
-            return .object(row)
-        }
-        output = .object(["captured_ms": .int(timestamp), "devices": .array(rows)])
+    var fields: [String: JSONValue] = ["captured_ms": .int(timestamp)]
+    if action == "fleet" { fields["schema"] = "orchard.fleet.v1" }
+    if action != "changes" {
+        fields["devices"] = .array(devices.map { ReportView.device($0, action: action) })
     }
+    if action == "changes" || action == "fleet" {
+        let cutoff = since.map { timestamp > $0 ? timestamp - $0 : 0 } ?? 0
+        fields["changes"] = .array((report["changes"]?.arrayValue ?? []).suffix(100).compactMap {
+            ReportView.change($0, cutoff: cutoff)
+        })
+    }
+    let output = JSONValue.object(fields)
     print(String(decoding: output.encoded(), as: UTF8.self))
     exit(0)
 }
@@ -216,7 +364,7 @@ if let hostFlag {
 
 let client = DaemonClient(
     connector: NIOConnector(target),
-    client: ClientInfo(name: "orchctl", version: "0.1.0", instance: UUID().uuidString.lowercased()))
+    client: ClientInfo(name: "orchctl", version: "0.2.0", instance: UUID().uuidString.lowercased()))
 await client.start()
 
 /// Waits for the first complete sync, or ends the program after the timeout.

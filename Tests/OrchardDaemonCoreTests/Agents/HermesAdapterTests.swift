@@ -7,6 +7,67 @@ private func seconds(_ ms: Int64) -> Double { Double(ms) / 1_000 }
 
 @Suite("Hermes adapter")
 struct HermesAdapterTests {
+    @Test("explicit approval and user input waits interrupt working turns", arguments: [
+        "Waiting for user approval", "AWAITING APPROVAL", "waiting for approval", "needs approval",
+        "needs confirmation", "waiting for user input", "waiting for user", "tool: ask_user",
+    ])
+    func explicitWaits(activity: String) throws {
+        let home = AgentHome()
+        store(home, activity: activity, at: home.now - 60_000)
+        home.startAgent("hermes", pid: 1_503, arguments: ["python3", "/Users/dev/.hermes/hermes-agent/run.py"])
+        let adapter = HermesAdapter(home: home.home, census: home.census, clock: home.clock)
+        let live = try #require(adapter.refresh().observations.first { $0.entityID == "hermes:h-live" })
+        #expect(live.claim.state == .needsInput)
+        #expect(live.claim.substate == .permission)
+    }
+
+    @Test("kanban boards remain separate across two batches of session IDs")
+    func batchedBoards() throws {
+        #expect(HermesAdapter.maxSessions == 128)
+        let home = AgentHome()
+        home.dir.makeDir(".hermes")
+        let now = seconds(home.now)
+        let sessions = (0..<128).map { index in
+            HermesFixture.Session(id: "s\(index)", title: "Work", startedS: now, activityS: now)
+        }
+        HermesFixture.create(home.dir.sub(".hermes/state.db"), sessions: sessions, messages: [])
+        let inserts = sessions.map { "INSERT INTO tasks VALUES ('\($0.id)', 'Task \($0.id)', 'done')" }
+        sqliteFixture(home.dir.sub(".hermes/kanban.db"), [
+            "CREATE TABLE tasks (session_id TEXT, title TEXT, status TEXT)", "BEGIN",
+        ] + inserts + ["COMMIT"])
+        let adapter = HermesAdapter(home: home.home, census: nil, clock: home.clock)
+        let report = adapter.refresh()
+        #expect(report.observations.count == 128)
+        for observation in report.observations {
+            let plan = try #require(observation.facts.progress?.plan)
+            #expect(plan.source == "kanban")
+            #expect(plan.items == [.init(text: "Task " + observation.ref.nativeID, status: .done)])
+        }
+    }
+
+    @Test("only positive current context counts qualify, and a stated window overrides the model fallback")
+    func optionalContext() throws {
+        for (usage, window) in [("last_context_tokens", "context_window"), ("context_tokens", "context_limit")] {
+            let home = AgentHome()
+            store(home, activity: "running", at: home.now - 60_000)
+            sqliteFixture(home.dir.sub(".hermes/state.db"), [
+                "ALTER TABLE sessions ADD COLUMN output_tokens INTEGER DEFAULT 900000",
+                "ALTER TABLE sessions ADD COLUMN total_tokens INTEGER DEFAULT 10999999",
+                "ALTER TABLE sessions ADD COLUMN \(usage) INTEGER DEFAULT 0",
+                "ALTER TABLE sessions ADD COLUMN \(window) INTEGER DEFAULT 0",
+                "UPDATE sessions SET model = 'gpt-5', \(usage) = 8100, \(window) = 10000 WHERE id = 'h-live'",
+            ])
+            let adapter = HermesAdapter(home: home.home, census: nil, clock: home.clock)
+            let observations = adapter.refresh().observations
+            let live = try #require(observations.first { $0.entityID == "hermes:h-live" })
+            #expect(live.facts.progress?.context == AgentProgress.ContextUse(tokens: 8_100, limit: 10_000))
+            let old = try #require(observations.first { $0.entityID == "hermes:h-old" })
+            #expect(old.facts.progress?.context == nil)
+            #expect(old.facts.tokens == nil)
+        }
+    }
+
+
     private func store(_ home: AgentHome, activity: String, at t: Int64, leases: [(String, String)] = []) {
         home.dir.makeDir(".hermes")
         let todos = obj(["todos": .array([

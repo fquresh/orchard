@@ -248,7 +248,7 @@ public enum SessionRules {
             title: fold.title, harness: AgentProcessRules.harness(of: agent), harnessVersion: fold.version, model: fold.model,
             cwd: fold.cwd ?? process?.cwd, activity: ended ? nil : progress?.step?.text, turnStartedMs: fold.turnStartedMs,
             turnEndedMs: fold.turnEndedMs, tokens: progress?.context.map { TokenUsage(context: $0.tokens) },
-            pid: process?.pid, lastEventMs: fold.lastMs, progress: progress)
+            pid: process?.pid, lastEventMs: fold.lastMs, progress: progress, cpuMs: process?.cpuMs)
         let ref = AgentRef(
             adapter: adapter, nativeID: nativeID, sessionID: fold.sessionID ?? nativeID, pids: process.map { [$0.pid] } ?? [],
             pidsKnown: processKnown, cwd: fold.cwd ?? process?.cwd, agent: agent)

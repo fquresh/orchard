@@ -44,6 +44,9 @@ public enum FleetSummary {
             if includeNames, let branch = tree?.branch { row.set("branch", label(branch)) }
             if let context = agent.progress?.context {
                 row.set("context_tokens", context.tokens)
+                if let pressure = context.pressure, pressure != .normal {
+                    row.set("context_pressure", .string(pressure.rawValue))
+                }
                 if let limit = context.limit, limit > 0 { row.set("context_limit", limit) }
             } else if let tokens = agent.tokens, tokens.context > 0 {
                 row.set("context_tokens", tokens.context)
@@ -57,11 +60,20 @@ public enum FleetSummary {
             }
             rows.append(row.json)
         }
-        return .object([
+        var summary: [String: JSONValue] = [
             "schema": "orchard.summary.v1", "captured_ms": .int(nowMs), "records": .int(Int64(rows.count)),
             "unreadable_records": .int(Int64(unreadable)), "dormant": .int(Int64(dormant)),
             "counts": .object(counts.mapValues { .int(Int64($0)) }), "agents": .array(rows),
-        ])
+        ]
+        let collisions = CollisionDetector.collisions(records: records.enumerated().map {
+            (String($0.offset), $0.element.0, $0.element.1)
+        })
+        if !collisions.isEmpty {
+            summary["collisions"] = .object(Dictionary(uniqueKeysWithValues: CollisionSeverity.allCases.map { severity in
+                (severity.rawValue, JSONValue.int(Int64(collisions.count { $0.severity == severity })))
+            }))
+        }
+        return .object(summary)
     }
 
     // Keep the default output free of arbitrary provider strings, even from a malformed peer.

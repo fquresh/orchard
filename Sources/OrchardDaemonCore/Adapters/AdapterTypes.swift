@@ -159,6 +159,8 @@ public struct AgentFacts: Sendable, Equatable {
     public var lastEventMs: Int64?
     /// The progress of the session: plan, step, counts and the rest.
     public var progress: AgentProgress?
+    /// Cumulative process CPU time for daemon-side stall detection.
+    public var cpuMs: Int64? = nil
 
     /// Creates the value. Each field has the default "not known".
     public init(
@@ -166,7 +168,7 @@ public struct AgentFacts: Sendable, Equatable {
         model: String? = nil, effort: String? = nil, cwd: String? = nil, activity: String? = nil,
         turnStartedMs: Int64? = nil, turnEndedMs: Int64? = nil, tokens: TokenUsage? = nil, pid: Int32? = nil,
         locator: AgentLocator? = nil, capabilities: [Capability] = [], lastEventMs: Int64? = nil,
-        progress: AgentProgress? = nil
+        progress: AgentProgress? = nil, cpuMs: Int64? = nil
     ) {
         self.title = title
         self.harness = harness
@@ -184,6 +186,7 @@ public struct AgentFacts: Sendable, Equatable {
         self.capabilities = capabilities
         self.lastEventMs = lastEventMs
         self.progress = progress
+        self.cpuMs = cpuMs
     }
 }
 

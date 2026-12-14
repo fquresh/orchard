@@ -1,9 +1,14 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mcp==1.30.0"]
+# dependencies = ["mcp>=1.2.0,<2.0.0"]
 # ///
 """Optional stdio server. Run with uv run integrations/server.py."""
+from pathlib import Path
+import sys
+
 from mcp.server.fastmcp import FastMCP
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from orchard import TOOLS, query
 
 server = FastMCP("Orchard")
@@ -20,8 +25,8 @@ def orchard_attention() -> dict:
 
 
 @server.tool(description=TOOLS["orchard_changes"])
-def orchard_changes() -> dict:
-    return query("orchard_changes", {})
+def orchard_changes(since_minutes: int | None = None) -> dict:
+    return query("orchard_changes", {"since_minutes": since_minutes} if since_minutes is not None else {})
 
 
 @server.tool(description=TOOLS["orchard_project"])

@@ -51,6 +51,26 @@ public nonisolated enum TailscaleCLI {
 
     /// Runs `tailscale status --json` and applies the peer rule.
     public static func readState(environment: [String: String] = ProcessInfo.processInfo.environment) async -> TailnetScan {
+        await readSelfInfo(environment: environment).scan
+    }
+
+    /// A single shell argument, never an option or a shell expression.
+    public static func safeHostToken(_ raw: String?) -> String? {
+        guard var host = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if host.last == "." { host.removeLast() }
+        guard !host.isEmpty, host.utf8.count <= 63, !host.hasPrefix("-") else { return nil }
+        for byte in host.utf8 {
+            switch byte {
+            case 65...90, 97...122, 48...57, 46, 95, 45: continue
+            default: return nil
+            }
+        }
+        return host
+    }
+
+    public static func readSelfInfo(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async -> (scan: TailnetScan, selfName: String?) {
         let manager = FileManager.default
         guard
             let binary = locate(
@@ -60,28 +80,34 @@ public nonisolated enum TailscaleCLI {
                     return manager.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
                         && manager.isExecutableFile(atPath: path)
                 })
-        else { return .unavailable("no Tailscale CLI") }
+        else { return (.unavailable("no Tailscale CLI"), nil) }
         let outcome = await ProcessCapture.run(
             binary, arguments: statusArguments, environment: self.environment(from: environment), timeout: timeout,
             killGrace: killGrace, maxBytes: TailscaleStatusParser.maxBytes)
-        return state(from: outcome)
+        return selfInfo(from: outcome)
     }
 
     /// The tailnet state from the outcome of one run.
     public static func state(from outcome: ProcessCapture.Outcome) -> TailnetScan {
+        selfInfo(from: outcome).scan
+    }
+
+    private static func selfInfo(from outcome: ProcessCapture.Outcome) -> (scan: TailnetScan, selfName: String?) {
         switch outcome {
         case .failedToStart(let reason):
-            return .unavailable("the CLI did not start: \(reason)")
+            return (.unavailable("the CLI did not start: \(reason)"), nil)
         case .timedOut:
-            return .unavailable("the CLI did not answer in \(timeout)")
+            return (.unavailable("the CLI did not answer in \(timeout)"), nil)
         case .tooLarge:
-            return .unavailable("the output of the CLI is too large")
+            return (.unavailable("the output of the CLI is too large"), nil)
         case .exited(let code, let output):
-            guard code == 0 else { return .unavailable("the CLI ended with exit code \(code)") }
+            guard code == 0 else { return (.unavailable("the CLI ended with exit code \(code)"), nil) }
             do {
-                return TailnetPeerRule.state(of: try TailscaleStatusParser.parse(output))
+                let status = try TailscaleStatusParser.parse(output)
+                let selfHost = safeHostToken(status.selfNode?.hostName) ?? safeHostToken(status.selfNode?.displayName)
+                return (TailnetPeerRule.state(of: status), selfHost)
             } catch {
-                return .unavailable(error.description)
+                return (.unavailable(error.description), nil)
             }
         }
     }

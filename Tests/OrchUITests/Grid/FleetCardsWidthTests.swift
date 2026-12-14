@@ -33,6 +33,14 @@ import Testing
         window.contentView = host
         host.layoutSubtreeIfNeeded()
 
+        // Keep the available width independent of the user's scrollbar preference.
+        var pending: [NSView] = [host]
+        while let view = pending.popLast() {
+            if let scrollView = view as? NSScrollView { scrollView.scrollerStyle = .overlay }
+            pending.append(contentsOf: view.subviews)
+        }
+        host.layoutSubtreeIfNeeded()
+
         #expect(runMainLoop {
             host.layoutSubtreeIfNeeded()
             return store.gridColumns == columns
@@ -78,6 +86,14 @@ import Testing
         #expect(widestView(in: host) <= size.width, "the launch skeleton")
 
         store.launch.open()
+        // Keep the available width independent of the user's scrollbar preference.
+        var pending: [NSView] = [host]
+        while let view = pending.popLast() {
+            if let scrollView = view as? NSScrollView { scrollView.scrollerStyle = .overlay }
+            pending.append(contentsOf: view.subviews)
+        }
+        host.layoutSubtreeIfNeeded()
+
         #expect(runMainLoop {
             host.layoutSubtreeIfNeeded()
             return (1...3).contains(store.gridColumns)

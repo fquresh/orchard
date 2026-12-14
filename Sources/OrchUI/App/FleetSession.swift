@@ -2,6 +2,7 @@
 import Foundation
 import OrchCore
 import OrchTransport
+import Synchronization
 
 /// The running state of the app: one store, one clock that ticks, one link for each daemon, the discovery of the
 /// tailnet, and the monitor of sleep, wake and the network path.
@@ -19,13 +20,15 @@ public final class FleetSession {
     private let discovery: TailnetDiscovery
     private let monitor: FleetSystemMonitor
     private let defaults: UserDefaults
+    private let reportURL: URL
+    private var lastReportedEventCount = -1
     private var lastReport: TimeInterval = -100
     private var timer: Timer?
     private var deferredStarted = false
     private var attention: AttentionSurfaces?
 
     /// The app version that `hello` names when the bundle gives none (a binary run outside the bundle).
-    static let fallbackVersion = "0.1.0"
+    static let fallbackVersion = "0.2.0"
 
     /// The time between 2 ticks of the UI clock. Reason: one second is the smallest unit of an age text.
     static let clockTickSeconds: TimeInterval = 1
@@ -44,7 +47,25 @@ public final class FleetSession {
         FleetTrace.mark("session.init")
         let store = FleetStore(clock: FleetClock(nowMs: FleetSession.wallClockMs()))
         self.store = store
+        let historyURL = ChangeHistoryPersistence.fileURL(environment: environment, home: home)
+        let historyQueue = DispatchQueue(label: "dev.orchard.history", qos: .utility)
+        historyQueue.async { [weak store] in
+            let saved = ChangeHistoryPersistence.load(from: historyURL)
+            DispatchQueue.main.async { [weak store] in
+                guard let store else { return }
+                let pending = !store.changeHistory.events.isEmpty || store.changeHistory.reviewedAtMs != nil
+                if let saved { store.loadHistory(from: saved) }
+                store.historyPersistHandler = { snapshot in
+                    historyQueue.async {
+                        do { try ChangeHistoryPersistence.save(snapshot, to: historyURL) }
+                        catch { NSLog("Orchard could not save change history.") }
+                    }
+                }
+                if pending { store.historyPersistHandler?(store.changeHistory.snapshot) }
+            }
+        }
         self.defaults = defaults
+        reportURL = LocalReport.fileURL(environment: environment, home: home)
         store.viewMode = FleetPreferences.viewMode(in: defaults)
         let path = DaemonEndpoint.localSocketPath(environment: environment, home: home)
         store.addDaemon(id: .local, endpoint: Format.tildePath(path, home: home), fallbackName: "This Mac")
@@ -65,10 +86,27 @@ public final class FleetSession {
         cardActions = FleetCardActions(store: store, actions: actions)
         store.actions = actions
         store.timelineSource = actions.timelineSource
+        // Discovery delivers each result before starting the next scan.
+        let selfName = Mutex<String?>(nil)
         discovery = TailnetDiscovery(
-            read: { await TailscaleCLI.readState(environment: environment) },
-            deliver: { [weak connections] state in connections?.apply(tailnet: state) })
-        monitor = FleetSystemMonitor { [weak connections] event in connections?.handle(event) }
+            read: {
+                let info = await TailscaleCLI.readSelfInfo(environment: environment)
+                selfName.withLock { $0 = info.selfName }
+                return info.scan
+            },
+            deliver: { [weak connections, weak store] state in
+                store?.tailnetSelfName = selfName.withLock { $0 }
+                store?.tailnetSummary = state.summary
+                connections?.apply(tailnet: state)
+            })
+        monitor = FleetSystemMonitor { [weak connections, weak store] event in
+            switch event {
+            case .willSleep, .screenLocked: store?.noteAwayStarted(atMs: FleetSession.wallClockMs())
+            case .didWake, .screenUnlocked: store?.noteReturned(atMs: FleetSession.wallClockMs())
+            case .pathChanged: break
+            }
+            connections?.handle(event)
+        }
         connections.refreshDiscovery = { [weak discovery] in discovery?.refresh() }
         store.retryHandler = { [weak connections] in connections?.retryAll() }
         store.manualHosts = FleetPreferences.manualHosts(in: defaults)
@@ -95,9 +133,10 @@ public final class FleetSession {
                 guard let self else { return }
                 self.store.frames.tick(nowMs: FleetSession.wallClockMs())
                 let time = ProcessInfo.processInfo.systemUptime
-                if self.defaults.bool(forKey: LocalReport.key), time - self.lastReport >= 15 {
-                    self.lastReport = time
-                    LocalReport.publish(self.store.localReport())
+                let elapsed = time - self.lastReport
+                if self.defaults.bool(forKey: LocalReport.key),
+                   elapsed >= 15 || (elapsed >= 2 && self.store.changeHistory.events.count != self.lastReportedEventCount) {
+                    self.publishReport(at: time)
                 }
             }
         }
@@ -139,6 +178,15 @@ public final class FleetSession {
         connections.setManualHosts(store.manualHosts)
         discovery.start()
         monitor.start()
+        if defaults.bool(forKey: LocalReport.key) {
+            publishReport(at: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+
+    private func publishReport(at time: TimeInterval) {
+        lastReport = time
+        lastReportedEventCount = store.changeHistory.events.count
+        LocalReport.publish(store.localReport(), to: reportURL)
     }
 
     /// Stops the clock, the discovery, the monitor and each link.
@@ -150,6 +198,7 @@ public final class FleetSession {
         discovery.stop()
         monitor.stop()
         connections.stopAll()
+        LocalReport.removeSync(at: reportURL)
     }
 
     /// Starts the menu bar item, the notifications and the Dock badge. A second call changes nothing.

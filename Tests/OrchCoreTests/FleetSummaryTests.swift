@@ -3,6 +3,37 @@ import Testing
 
 @Suite("Orchard agent snapshot")
 struct FleetSummaryTests {
+    @Test("only high and critical context pressure appear in the snapshot")
+    func pressureProjection() throws {
+        let cases: [(Int64, Int64?, JSONValue?)] = [
+            (79, 100, nil), (80, 100, "high"), (90, 100, "critical"), (90, nil, nil),
+        ]
+        for (tokens, limit, expected) in cases {
+            let progress = AgentProgress(context: .init(tokens: tokens, limit: limit))
+            let agent = AgentRecord(state: .working, progress: progress)
+            let snapshot = FleetSummary.snapshot(records: [(agent, nil)], nowMs: 200)
+            let row = try #require(snapshot["agents"]?.arrayValue?.first)
+            #expect(row["context_pressure"] == expected)
+        }
+    }
+
+
+    @Test func anonymousCollisionCounts() {
+        let tree = WorktreeRecord(repoRoot: "/private-repo", branch: "private-branch")
+        let a = AgentRecord(title: "private-title", worktree: "/private-wt", state: .working,
+                            progress: .init(files: ["private-file.swift"]))
+        let b = AgentRecord(worktree: "/private-other", state: .working)
+        let records: [(AgentRecord, WorktreeRecord?)] = [(a, tree), (a, tree), (b, tree), (b, tree)]
+        let summary = FleetSummary.snapshot(records: records, nowMs: 200)
+        let expected: JSONValue = .object(["overlapping_files": 1, "shared_workspace": 1, "same_branch": 1])
+        #expect(summary["collisions"] == expected)
+        #expect(!String(decoding: summary.encoded(), as: UTF8.self).contains("private"))
+        let named = FleetSummary.snapshot(records: records, nowMs: 200, includeNames: true)
+        #expect(named["collisions"] == expected)
+        let single = FleetSummary.snapshot(records: [(a, tree)], nowMs: 200)
+        #expect(single["collisions"] == nil)
+    }
+
     private func sync(_ changes: [Change]) throws -> Replica {
         var store = EntityStore(epoch: "test")
         _ = store.apply(changes)

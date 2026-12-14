@@ -103,6 +103,8 @@ public struct FleetWindowView: View {
             .animation(reduceMotion ? nil : .snappy(duration: Motion.panel), value: inspectorOpen)
             .animation(reduceMotion ? nil : .snappy(duration: Motion.panel), value: store.isSidebarHidden)
             .toolbar { FleetToolbar(store: store) }
+            .sheet(isPresented: $store.isOnboardingPresented) { OnboardingView(store: store) }
+            .sheet(isPresented: $store.isTailscaleSetupPresented) { TailscaleSetupView(store: store) }
             .background(FrameClockView(frames: store.frames))
             .overlay { FleetPaletteHost(store: store) }
             .frame(minWidth: Tokens.Size.windowMin.width, minHeight: Tokens.Size.windowMin.height)

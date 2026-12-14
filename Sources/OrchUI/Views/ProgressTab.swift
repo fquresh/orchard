@@ -1,9 +1,8 @@
 // The Progress tab of the inspector: goal, now, plan, milestones, files, counts and request.
-// Each text comes from `AgentDigest`, so each one is clean: no Markdown and no raw tool name.
 import OrchCore
 import SwiftUI
 
-/// The Progress tab. It reads `agent.digest` only.
+/// The Progress tab. It reads the agent digest and current collision.
 struct ProgressTab: View {
     let agent: AgentModel
     let clock: FleetClock
@@ -15,6 +14,9 @@ struct ProgressTab: View {
         let digest = agent.digest
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: ProgressTab.blockGap) {
+                if let collision = agent.collision {
+                    CollisionCallout(collision: collision)
+                }
                 if let goal = digest.goal {
                     ProgressBlock(title: "Goal") {
                         // One clean line; the whole goal shows in the tooltip.
@@ -77,6 +79,61 @@ struct ProgressTab: View {
         ]
         let shown = parts.filter { $0.0 > 0 }.map { "\(DisplayText.integer($0.0)) \($0.0 == 1 ? $0.1 : $0.2)" }
         return shown.isEmpty ? nil : shown.joined(separator: " · ")
+    }
+}
+
+private struct CollisionCallout: View {
+    let collision: AgentCollisionInfo
+
+    private var heading: String {
+        switch collision.severity {
+        case .overlappingFiles: "Potential file conflict"
+        case .sharedWorkspace: "Shared worktree"
+        case .sameBranch: "Same branch across worktrees"
+        }
+    }
+
+    private var accent: Color {
+        switch collision.severity {
+        case .overlappingFiles: Tokens.Palette.statusFailed.color
+        case .sharedWorkspace: Tokens.Palette.statusNeeds.color
+        case .sameBranch: Tokens.Palette.textSecondary.color
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.s2) {
+            Text(heading)
+                .font(Typeface.subStrong)
+                .foregroundStyle(Tokens.Palette.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            Text("Other agents: \(collision.peerTitles.joined(separator: ", "))")
+                .font(Typeface.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(collision.overlappingFiles, id: \.self) { file in
+                Text(file)
+                    .font(Typeface.monoSmall)
+                    .foregroundStyle(Tokens.Palette.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(file)
+            }
+        }
+        .foregroundStyle(Tokens.Palette.textSecondary.color)
+        .padding(.leading, Tokens.Space.s4)
+        .padding([.trailing, .top, .bottom], Tokens.Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Palette.bgRaised.color)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(accent).frame(width: Tokens.Size.attentionBarWidth)
+                .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.bar))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.input))
+        .overlay {
+            RoundedRectangle(cornerRadius: Tokens.Radius.input)
+                .strokeBorder(Tokens.Palette.borderSubtle.color, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

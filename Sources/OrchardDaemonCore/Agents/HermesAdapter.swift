@@ -7,7 +7,7 @@ import OrchCore
 ///   means that a turn runs. A row with `end_reason = 'compression'` continues in a child row; the adapter shows the child.
 /// - `messages` gives the prompts, the answers, the tool calls (`tool_calls` JSON) and the results (`role = 'tool'`).
 /// - `session_turn_leases` names the pid of a running turn: `holder = 'pid=<n>:...'`.
-/// The token columns are lifetime totals, so the adapter gives no context size.
+/// Only explicit context columns describe current usage. Lifetime totals are ignored.
 ///
 /// Trust tier: `transcript`. The adapter opens each store read-only for one read and closes it.
 public final class HermesAdapter: AgentAdapter {
@@ -19,7 +19,7 @@ public final class HermesAdapter: AgentAdapter {
     /// The prefix of the `id` of an `agent` entity of this adapter.
     public static let idPrefix = "hermes:"
     /// The most sessions that the adapter follows.
-    public static let maxSessions = 32
+    public static let maxSessions = 128
     /// The most message rows that one refresh reads for one session. Reason: a long session catches up over
     /// several refreshes, so one tick stays short.
     public static let maxMessagesPerRead = 400
@@ -46,6 +46,8 @@ public final class HermesAdapter: AgentAdapter {
         var activityMs: Int64?
         var activity: String
         var pid: Int32?
+        var contextTokens: Int64?
+        var contextLimit: Int64?
     }
 
     private let home: String
@@ -98,6 +100,7 @@ public final class HermesAdapter: AgentAdapter {
                 unpaired.append(id)
             }
         }
+        let unpairedIndex = Dictionary(uniqueKeysWithValues: zip(unpaired, unpaired.indices))
         let used = Set(byPid.values.map(\.pid))
         let pairs = SessionRules.pairByFolder(
             sessions: unpaired.map { (tracked[$0]?.row.cwd, tracked[$0]?.row.activityMs ?? 0) },
@@ -105,7 +108,7 @@ public final class HermesAdapter: AgentAdapter {
         var observations: [AgentObservation] = []
         for id in ids {
             guard let entry = tracked[id] else { continue }
-            let process = byPid[id] ?? unpaired.firstIndex(of: id).flatMap { pairs[$0] }
+            let process = byPid[id] ?? unpairedIndex[id].flatMap { pairs[$0] }
             let liveness: SessionRules.Liveness = process.map { .alive($0) } ?? (snapshot?.complete == true ? .noProcess : .unknown)
             var claim = SessionRules.claim(
                 fold: entry.fold, updatedMs: entry.row.activityMs, liveness: liveness, turnEndKnown: true, tier: .transcript,
@@ -158,6 +161,11 @@ public final class HermesAdapter: AgentAdapter {
         }
     }
 
+    private static let waitPhrases = [
+        "waiting for user approval", "awaiting approval", "waiting for approval", "needs approval", "needs confirmation",
+        "waiting for user input", "waiting for user", "ask_user",
+    ]
+
     /// The facts of the session row: names, the turn state from `last_activity_description`, and an approval wait.
     static func sessionLine(_ row: SessionRow, phase: ProgressTracker.Phase, caughtUp: Bool) -> SessionLine {
         var facts: [SessionFact] = [.sessionID(row.id)]
@@ -165,11 +173,15 @@ public final class HermesAdapter: AgentAdapter {
         if let cwd = row.cwd { facts.append(.cwd(cwd)) }
         if let model = row.model { facts.append(.model(model)) }
         if let pid = row.pid { facts.append(.pid(pid)) }
+        if let tokens = row.contextTokens, tokens > 0 {
+            facts.append(.progress(.context(tokens: tokens, model: row.model)))
+            if let limit = row.contextLimit, limit > 0 { facts.append(.progress(.contextLimit(limit))) }
+        }
         guard caughtUp else { return SessionLine(atMs: nil, facts) }
         let activity = row.activity.lowercased()
         if activity.isEmpty {
             if phase == .open { facts.append(.progress(.turnEnded)) }
-        } else if activity.contains("waiting for user approval") {
+        } else if waitPhrases.contains(where: { activity.contains($0) }) {
             facts.append(.approval(tool: nil))
         } else if phase != .open {
             facts.append(.progress(.thinking))
@@ -188,20 +200,23 @@ public final class HermesAdapter: AgentAdapter {
         if columns.contains("hidden") { filters.append("coalesce(hidden, 0) = 0") }
         let sql = """
             SELECT id, \(column("title")), \(column("display_name")), \(column("cwd")), \(column("model")), \(column("started_at")),
-            \(column("ended_at")), \(column(activity)), substr(coalesce(\(column("last_activity_description")), ''), 1, 200)
+            \(column("ended_at")), \(column(activity)), substr(coalesce(\(column("last_activity_description")), ''), 1, 200),
+            coalesce(nullif(\(column("last_context_tokens")), 0), nullif(\(column("context_tokens")), 0)),
+            coalesce(nullif(\(column("context_window")), 0), nullif(\(column("context_limit")), 0))
             FROM sessions WHERE \(filters.joined(separator: " AND ")) ORDER BY coalesce(\(activity), started_at) DESC LIMIT \(maxSessions)
             """
         let rows = try db.query(sql, [.real(sinceSeconds)], maxRows: maxSessions)
         let leases = try Self.leases(db)
         return rows.compactMap { row in
-            guard row.count == 9, let id = row[0].text.flatMap({ SessionFiles.line(.string($0), max: 128) }) else { return nil }
+            guard row.count == 11, let id = row[0].text.flatMap({ SessionFiles.line(.string($0), max: 128) }) else { return nil }
             func ms(_ value: SQLiteValue) -> Int64? {
                 value.real.flatMap { $0 > 0 && $0 < 4_102_444_800 ? Int64($0 * 1_000) : nil }
             }
             return SessionRow(
                 id: id, title: (row[2].text ?? row[1].text).flatMap { SessionFiles.line(.string($0)) },
                 cwd: row[3].text.flatMap { SessionFiles.path(.string($0)) }, model: row[4].text.flatMap { SessionFiles.line(.string($0), max: 128) },
-                startedMs: ms(row[5]), endedMs: ms(row[6]), activityMs: ms(row[7]), activity: row[8].text ?? "", pid: leases[id])
+                startedMs: ms(row[5]), endedMs: ms(row[6]), activityMs: ms(row[7]), activity: row[8].text ?? "", pid: leases[id],
+                contextTokens: row[9].integer, contextLimit: row[10].integer)
         }
     }
 
@@ -305,17 +320,22 @@ public final class HermesAdapter: AgentAdapter {
             let columns = try db.columns(of: "tasks")
             guard columns.contains("session_id"), columns.contains("title"), columns.contains("status") else { return [:] }
             var boards: [String: [AgentProgress.PlanItem]] = [:]
-            for id in ids {
-                let rows = try db.query(
-                    "SELECT substr(title, 1, 400), status FROM tasks WHERE session_id = ? ORDER BY rowid LIMIT 200", [.text(id)], maxRows: 200)
-                let items = rows.compactMap { row -> AgentProgress.PlanItem? in
-                    guard row.count == 2, let title = row[0].text.flatMap({ SessionFiles.line(.string($0), max: AgentProgress.Limits.lineCharacters) })
-                    else { return nil }
-                    let status = row[1].text ?? "todo"
-                    if PlanRules.isRemoved(status) { return nil }
-                    return AgentProgress.PlanItem(text: title, status: PlanRules.status(status) ?? .pending)
+            for start in stride(from: 0, to: ids.count, by: 64) {
+                let chunk = ids[start...].prefix(64)
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                let sql = """
+                    SELECT session_id, substr(title, 1, 400), status FROM tasks
+                    WHERE session_id IN (\(placeholders)) ORDER BY rowid LIMIT 2000
+                    """
+                let rows = try db.query(sql, chunk.map(SQLiteValue.text), maxRows: 2_000)
+                for row in rows {
+                    guard row.count == 3, let id = row[0].text, (boards[id]?.count ?? 0) < 200,
+                        let title = row[1].text.flatMap({ SessionFiles.line(.string($0), max: AgentProgress.Limits.lineCharacters) })
+                    else { continue }
+                    let status = row[2].text ?? "todo"
+                    if PlanRules.isRemoved(status) { continue }
+                    boards[id, default: []].append(.init(text: title, status: PlanRules.status(status) ?? .pending))
                 }
-                if !items.isEmpty { boards[id] = items }
             }
             return boards
         }

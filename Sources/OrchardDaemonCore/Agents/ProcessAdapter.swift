@@ -65,7 +65,7 @@ public final class ProcessAdapter: AgentAdapter {
                 : StateClaim.unknown("process table: alive", tier: .processTable)
             let facts = AgentFacts(
                 harness: AgentProcessRules.harness(of: process.agent), cwd: process.cwd, pid: process.pid,
-                lastEventMs: nil)
+                cpuMs: process.cpuMs)
             let ref = AgentRef(adapter: name, nativeID: native, pids: [process.pid], pidsKnown: true, cwd: process.cwd, agent: process.agent)
             observations.append(
                 AgentObservation(ref: ref, entityID: Self.idPrefix + native, identity: .derived, facts: facts, claim: claim))

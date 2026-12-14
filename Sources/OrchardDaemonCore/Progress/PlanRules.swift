@@ -128,6 +128,17 @@ public enum ContextLimits {
             return model.contains("[1m]") || model.hasSuffix("-1m") || tokens > claudeStandard ? claudeLong : claudeStandard
         }
         if model.contains("gemini") { return gemini }
+        let name = model.split(separator: "/").last ?? ""
+        func family(_ prefix: String) -> Bool {
+            name == prefix || name.hasPrefix(prefix + "-") || name.hasPrefix(prefix + ".") || name.hasPrefix(prefix + ":")
+        }
+        if family("gpt-4.1") { return 1_047_576 }
+        if family("gpt-4o") { return 128_000 }
+        if family("o3") || family("o4-mini") || family("o1") { return 200_000 }
+        if family("gpt-5") || family("codex") { return 400_000 }
+        if family("grok-4") { return 256_000 }
+        if family("grok") || name.hasPrefix("qwen") { return 131_072 }
+        if family("deepseek") { return 128_000 }
         return nil
     }
 }

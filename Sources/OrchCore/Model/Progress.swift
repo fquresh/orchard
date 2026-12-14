@@ -3,6 +3,13 @@
 // a harness fills only what its source gives.
 // Each time is an integer of milliseconds since the Unix epoch, and its key ends in `_ms`.
 
+/// The context-window utilization tier of an agent session.
+public enum ContextPressure: String, Codable, Sendable, Equatable, CaseIterable {
+    case normal
+    case high
+    case critical
+}
+
 /// The progress of one agent session.
 ///
 /// Guarantees:
@@ -192,6 +199,16 @@ public struct AgentProgress: Codable, Sendable, Equatable {
 
     /// The tokens in the context now. Never a lifetime total with cache reads.
     public struct ContextUse: Codable, Sendable, Equatable {
+        public static let highThreshold: Double = 0.80
+        public static let criticalThreshold: Double = 0.90
+
+        public var pressure: ContextPressure? {
+            guard let fraction else { return nil }
+            if fraction >= Self.criticalThreshold { return .critical }
+            if fraction >= Self.highThreshold { return .high }
+            return .normal
+        }
+
         /// The tokens in the context of the last model request.
         public var tokens: Int64
         /// The context window of the model, when it is known.

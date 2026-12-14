@@ -16,10 +16,24 @@ import OrchCore
 @Observable
 public final class FleetStore {
     var recentChanges: [RecentChange] = []
+    public private(set) var changeHistory = ChangeHistoryBuffer()
+    public private(set) var awaySinceMs: Int64?
+    public private(set) var hasUnreadBriefing = false
+    public var tailnetSelfName: String?
+    public var tailnetSummary: String?
+    public var isOnboardingPresented = false
+    public var isTailscaleSetupPresented = false
+    public var isMachinesPresented = false
+    @ObservationIgnored var historyPersistHandler: ((ChangeHistorySnapshot) -> Void)?
+    @ObservationIgnored private var hydratedDaemons = Set<DaemonID>()
+    @ObservationIgnored private var historyDirty = false
+
     /// Each daemon link, in the order in which the links were added.
     public private(set) var daemons: [DaemonModel] = []
     /// Each agent of the fleet, in the order of arrival. Use `layout` for the display order.
     public private(set) var agents: [AgentModel] = []
+    public private(set) var collisionsByDevice: [DaemonID: [FleetCollision]] = [:]
+    @ObservationIgnored private var pendingCollisions = Set<DaemonID>()
     /// The sections, the counts and the groups.
     /// A view of the window frame reads `counts`, `harnesses`, `firstKey` or `visibleCount` instead.
     /// Reason: `layout` changes with each move and each filter key. A root view that reads it lays out the whole
@@ -127,6 +141,75 @@ public final class FleetStore {
         }
     }
 
+    // MARK: - Catch-up history
+
+    func loadHistory(from snapshot: ChangeHistorySnapshot) {
+        // A review during the asynchronous read supersedes everything on disk.
+        guard changeHistory.reviewedAtMs == nil else { return }
+        var restored = ChangeHistoryBuffer(snapshot: snapshot)
+        for event in changeHistory.events { restored.record(event) }
+        changeHistory = restored
+    }
+
+    public func markChangesReviewed() {
+        changeHistory.markReviewed(atMs: clock.nowMs)
+        recentChanges.removeAll()
+        awaySinceMs = nil
+        dismissBriefingBadge()
+        historyPersistHandler?(changeHistory.snapshot)
+    }
+
+    public func dismissBriefingBadge() {
+        hasUnreadBriefing = false
+    }
+
+    public func noteAwayStarted(atMs: Int64) {
+        awaySinceMs = awaySinceMs ?? atMs
+    }
+
+    public func noteReturned(atMs: Int64) {
+        guard let away = awaySinceMs else { return }
+        let changed = !changeHistory.events(sinceMs: away).isEmpty
+        if atMs - away >= 60_000 {
+            let attention = counts.attention > 0 && agents.contains {
+                $0.daemon.link.isLive && FleetSection.of(
+                    state: $0.record.state, substate: $0.record.substate, confidence: $0.record.confidence,
+                    sinceMs: $0.record.sinceMs, nowMs: clock.nowMs) == .needsAttention
+            }
+            if changed || attention { hasUnreadBriefing = true }
+        } else if !changed {
+            awaySinceMs = nil
+        }
+    }
+
+    private func recordChange(_ kind: ChangeEventKind, for model: AgentModel, record: AgentRecord,
+                              before: AgentState? = nil, pressure: ContextPressure? = nil) {
+        changeHistory.record(ChangeEvent(kind: kind, machine: model.key.machine, agentID: model.key.id,
+            provider: record.harness, before: before, after: kind == .sessionEnded ? .ended : record.state,
+            pressure: pressure, atMs: clock.nowMs))
+        historyDirty = true
+    }
+
+    private func noteChanges(_ model: AgentModel, to record: AgentRecord) {
+        guard model.daemon.link.isLive else { return }
+        let old = model.record
+        if old.state != record.state {
+            noteTransition(model, to: record.state)
+            recordChange(.stateTransition, for: model, record: record, before: old.state)
+        }
+        let previous = old.progress?.check
+        if let check = record.progress?.check, check.status == .passed || check.status == .failed,
+           previous?.command != check.command || previous?.status != check.status
+            || (check.atMs ?? .min) > (previous?.atMs ?? .min) {
+            recordChange(check.status == .passed ? .checkPassed : .checkFailed, for: model, record: record)
+        }
+        let prior = old.progress?.context?.pressure ?? .normal
+        if let pressure = record.progress?.context?.pressure,
+           (pressure == .critical && prior != .critical) || (pressure == .high && prior == .normal) {
+            recordChange(.contextPressure, for: model, record: record, pressure: pressure)
+        }
+    }
+
     // MARK: - Links
 
     /// Adds a daemon link. A second call with the same `id` returns the model that exists.
@@ -144,9 +227,11 @@ public final class FleetStore {
     /// Removes a daemon link and each agent of it. A duplicate of the link becomes the primary link.
     public func removeDaemon(id: DaemonID) {
         guard daemonIndex.removeValue(forKey: id) != nil else { return }
+        hydratedDaemons.remove(id)
         if case .device(id) = filter.scope { updateFilter { $0.scope = .all } }
         let gone = entities.removeValue(forKey: id)?.agents.values.map(\.key) ?? []
         daemons.removeAll { $0.id == id }
+        pendingCollisions.insert(id)
         removeAgents(Set(gone))
         promoteDuplicates(of: id)
         rebuildLayoutIfNeeded()
@@ -211,6 +296,8 @@ public final class FleetStore {
     /// the link task prepared, so this cost stays off the main actor there.
     public func apply(_ batch: DaemonBatch, from id: DaemonID) {
         applyFrame([(id, PreparedBatch(batch))])
+        // An empty replica sync also completes hydration.
+        if !batch.updates.isEmpty, daemonIndex[id] != nil { hydratedDaemons.insert(id) }
     }
 
     /// Applies the prepared batches of one display frame, in order, then builds the layout at most one time.
@@ -220,8 +307,20 @@ public final class FleetStore {
         for (id, batch) in batches {
             guard let daemon = daemonIndex[id] else { continue }
             if let status = batch.status { apply(status, to: daemon) }
-            if let content = batch.content { replace(with: content, on: daemon) }
+            if let content = batch.content {
+                replace(with: content, on: daemon)
+                // The reader can publish an empty replica before sync. Its first real
+                // snapshot may be coalesced into this same frame as a set of puts.
+                if !content.isEmpty || (daemon.link.isLive && batch.changes.isEmpty) {
+                    hydratedDaemons.insert(id)
+                }
+            }
             apply(batch.changes, to: daemon)
+            if !batch.changes.isEmpty { hydratedDaemons.insert(id) }
+        }
+        if historyDirty {
+            historyDirty = false
+            historyPersistHandler?(changeHistory.snapshot)
         }
         FleetSignposts.signposter.endInterval("store.apply", interval)
         rebuildLayoutIfNeeded()
@@ -248,14 +347,17 @@ public final class FleetStore {
             let silence = status.lastFrameAt.map { max(0, status.since - $0) } ?? 0
             daemon.dataAsOfMs = clock.nowMs - silence
         }
+        if link.isLive != daemon.link.isLive { pendingCollisions.insert(daemon.id) }
         daemon.link = link
     }
 
     /// The machine `id` of a link is known now, or it changed.
     private func adoptMachine(_ machineID: String, for daemon: DaemonModel) {
         let owner = daemons.first { $0 !== daemon && $0.duplicateOf == nil && $0.machineID == machineID }
+        if daemon.machineID != nil { hydratedDaemons.remove(daemon.id) }
         daemon.machineID = machineID
         daemon.duplicateOf = owner?.id
+        if owner != nil { pendingCollisions.insert(daemon.id) }
         entities[daemon.id]?.held = [:]
         // The links that were duplicates of this link reach another machine now.
         promoteDuplicates(of: daemon.id)
@@ -330,19 +432,35 @@ public final class FleetStore {
         switch entity {
         case .agent(let id, let rev, let record, let digest):
             if let model = entities[daemon.id]?.agents[id] {
-                noteTransition(model, to: record.state)
+                noteChanges(model, to: record)
                 let worktreeChanged = model.record.worktree != record.worktree
+                let old = model.record
+                if old.state == .working || record.state == .working {
+                    if old.state != record.state || worktreeChanged || old.cwd != record.cwd
+                        || old.progress?.files != record.progress?.files || old.progress?.step?.text != record.progress?.step?.text
+                        || model.digest.title != digest.title {
+                        pendingCollisions.insert(daemon.id)
+                    }
+                }
                 let changed = model.set(record: record, digest: digest)
                 if model.rev != rev { model.rev = rev }
                 if worktreeChanged { assignWorktree(model, daemon: daemon) }
                 if changed || worktreeChanged { markRefresh(model) }
             } else {
                 insertAgent(id: id, record: record, digest: digest, rev: rev, daemon: daemon)
+                if daemon.link.isLive, hydratedDaemons.contains(daemon.id), StateStyle(record.state).isSalient,
+                   let model = entities[daemon.id]?.agents[id] {
+                    recordChange(.sessionArrived, for: model, record: record)
+                }
                 touchedAttention = true
             }
         case .worktree(let id, let record, let digest):
             entities[daemon.id]?.worktrees[id] = (record, digest)
             for model in agentModels(of: daemon) where model.record.worktree == id && model.worktree != record {
+                if model.record.state == .working,
+                   model.worktree?.repoRoot != record.repoRoot || model.worktree?.branch != record.branch {
+                    pendingCollisions.insert(daemon.id)
+                }
                 model.set(worktree: record, place: digest)
                 markRefresh(model)
             }
@@ -373,11 +491,15 @@ public final class FleetStore {
         switch key.kind {
         case EntityKind.agent:
             if let model = entities[daemon.id]?.agents.removeValue(forKey: key.id) {
+                if daemon.link.isLive, hydratedDaemons.contains(daemon.id) {
+                    recordChange(.sessionEnded, for: model, record: model.record, before: model.record.state)
+                }
                 removeAgents([model.key])
             }
         case EntityKind.worktree:
             guard entities[daemon.id]?.worktrees.removeValue(forKey: key.id) != nil else { return }
             for model in agentModels(of: daemon) where model.record.worktree == key.id && model.worktree != nil {
+                if model.record.state == .working { pendingCollisions.insert(daemon.id) }
                 model.set(worktree: nil, place: nil)
                 markRefresh(model)
             }
@@ -410,13 +532,18 @@ public final class FleetStore {
         agentIndex[key] = model
         assignWorktree(model, daemon: daemon)
         model.refresh()
+        if record.state == .working { pendingCollisions.insert(daemon.id) }
         agents.append(model)
         pendingLayout = .layout
     }
 
     private func removeAgents(_ keys: Set<AgentKey>) {
         guard !keys.isEmpty else { return }
-        for key in keys { agentIndex.removeValue(forKey: key) }
+        for key in keys {
+            if let model = agentIndex.removeValue(forKey: key), model.record.state == .working {
+                pendingCollisions.insert(model.daemon.id)
+            }
+        }
         agents.removeAll { keys.contains($0.key) }
         pendingLayout = .layout
         if let selection, keys.contains(selection) { self.selection = nil }
@@ -538,8 +665,50 @@ public final class FleetStore {
         retryHandler?()
     }
 
+    /// Process only devices whose evidence changed, once per frame even for progress-only updates.
+    private func recomputeCollisions() {
+        guard !pendingCollisions.isEmpty else { return }
+        var nextByDevice = collisionsByDevice
+        for device in pendingCollisions {
+            let models = entities[device]?.agents ?? [:]
+            let live = daemonIndex[device]?.link.isLive == true
+            let collisions: [FleetCollision] = live ? CollisionDetector.collisions(records: models.compactMap { id, model in
+                guard model.record.state == .working else { return nil }
+                return (id, model.record, model.worktree)
+            }) : []
+            nextByDevice[device] = collisions.isEmpty ? nil : collisions
+
+            // The detector returns the highest severity first.
+            var assigned = Set<String>()
+            for collision in collisions {
+                let files = collision.overlappingFiles.map { DisplayText.plain($0, limit: AgentDigest.pathLimit) }
+                let branch = collision.branch.map { DisplayText.plain($0) }
+                let peers: [(id: String, title: String)] = collision.agentIDs.compactMap { id in
+                    models[id].map { (id, $0.digest.title) }
+                }.sorted { $0.1 < $1.1 }
+                for id in collision.agentIDs where assigned.insert(id).inserted {
+                    guard let model = models[id] else { continue }
+                    let next = AgentCollisionInfo(
+                        severity: collision.severity, peerTitles: peers.compactMap { $0.id == id ? nil : $0.title },
+                        overlappingFiles: files, branch: branch)
+                    if model.collision != next {
+                        model.collision = next
+                        model.refresh()
+                    }
+                }
+            }
+            for (id, model) in models where !assigned.contains(id) && model.collision != nil {
+                model.collision = nil
+                model.refresh()
+            }
+        }
+        pendingCollisions.removeAll(keepingCapacity: true)
+        if nextByDevice != collisionsByDevice { collisionsByDevice = nextByDevice }
+    }
+
     /// Builds the layout when an order field changed, or a text changed while a text filter is set.
     private func rebuildLayoutIfNeeded() {
+        recomputeCollisions()
         let change = pendingLayout
         pendingLayout = .none
         let textMatters = !filterTextValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

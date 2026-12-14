@@ -32,6 +32,9 @@ public nonisolated struct ColorToken: Sendable, Hashable {
     public var nsColor: NSColor {
         let token = self
         let evergreen = OrchardTheme.evergreen
+        let contrastShade = evergreen
+            ? (OrchardTheme.highContrastColors[name] ?? OrchardTheme.colors[name] ?? token.darkHighContrast)
+            : token.darkHighContrast
         let shade = evergreen ? OrchardTheme.colors[name] ?? dark : dark
         return NSColor(name: NSColor.Name(evergreen ? "evergreen." + name : name)) { appearance in
             let match = appearance.bestMatch(from: [
@@ -39,7 +42,7 @@ public nonisolated struct ColorToken: Sendable, Hashable {
             ])
             switch match {
             case .some(.darkAqua): return ColorToken.makeColor(shade)
-            case .some(.accessibilityHighContrastDarkAqua): return ColorToken.makeColor(token.darkHighContrast)
+            case .some(.accessibilityHighContrastDarkAqua): return ColorToken.makeColor(contrastShade)
             case .some(.accessibilityHighContrastAqua): return ColorToken.makeColor(token.lightHighContrast)
             default: return ColorToken.makeColor(token.light)
             }
@@ -191,6 +194,10 @@ public nonisolated enum Tokens {
 
     /// The fixed sizes of the layout.
     public enum Size {
+        static let machines = CGSize(width: 420, height: 460)
+        static let onboarding = CGSize(width: 500, height: 440)
+        static let tailscaleSetup = CGSize(width: 480, height: 380)
+
         /// The smallest window.
         public static let windowMin = CGSize(width: 760, height: 520)
         /// The default window.
