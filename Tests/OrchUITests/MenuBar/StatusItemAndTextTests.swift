@@ -68,21 +68,25 @@ struct StatusItemAppearanceTests {
     }
 
     @MainActor
-    @Test("the image draws the provided app icon in full color with optional failure dot")
-    func appIconImage() throws {
-        // Synthesize a solid evergreen icon matching the Orchard app icon palette.
-        let syntheticIcon = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
-            NSColor(calibratedRed: 0.03, green: 0.20, blue: 0.18, alpha: 1.0).setFill()
-            NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
+    @Test("the image uses a native monochrome template when clear and tints with a red dot on failure")
+    func templateIconImage() throws {
+        let syntheticTemplate = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2)).fill()
             return true
         }
-        let idle = StatusItemImage.make(StatusItemAppearance(AttentionTally()), appIcon: syntheticIcon)
-        let failed = StatusItemImage.make(StatusItemAppearance(AttentionTally(failed: 1)), appIcon: syntheticIcon)
+        syntheticTemplate.isTemplate = true
+
+        let idle = StatusItemImage.make(StatusItemAppearance(AttentionTally()), templateIcon: syntheticTemplate)
+        let needsYou = StatusItemImage.make(StatusItemAppearance(AttentionTally(needsYou: 2)), templateIcon: syntheticTemplate)
+        let failed = StatusItemImage.make(StatusItemAppearance(AttentionTally(failed: 1)), templateIcon: syntheticTemplate)
+
         #expect(idle.size == StatusItemImage.size)
-        #expect(!idle.isTemplate)
+        #expect(idle.isTemplate)
+        #expect(needsYou.isTemplate)
         #expect(!failed.isTemplate)
 
-        func render(_ image: NSImage) throws -> NSBitmapImageRep {
+        func render(_ image: NSImage, appearance: NSAppearance.Name) throws -> NSBitmapImageRep {
             let w = Int(StatusItemImage.size.width * 2)
             let h = Int(StatusItemImage.size.height * 2)
             let rep = try #require(
@@ -92,22 +96,33 @@ struct StatusItemAppearanceTests {
             let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = ctx
-            image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+            NSAppearance(named: appearance)?.performAsCurrentDrawingAppearance {
+                image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+            }
             NSGraphicsContext.restoreGraphicsState()
             return rep
         }
 
-        let idleRep = try render(idle)
-        let center = try #require(idleRep.colorAt(x: idleRep.pixelsWide / 2, y: idleRep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
-        #expect(center.alphaComponent > 0.9)
-        #expect(center.greenComponent > center.redComponent)
+        // In dark mode, the failed state renders the glyph in light labelColor and the corner dot in red.
+        let failedDark = try render(failed, appearance: .darkAqua)
+        let centerDark = try #require(failedDark.colorAt(x: failedDark.pixelsWide / 2, y: failedDark.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+        #expect(centerDark.alphaComponent > 0.7)
+        #expect(centerDark.redComponent > 0.7)
+        #expect(centerDark.greenComponent > 0.7)
+        #expect(centerDark.blueComponent > 0.7)
 
-        let failedRep = try render(failed)
-        // Top-right corner carries the red failure dot.
-        let dotPixel = try #require(failedRep.colorAt(x: failedRep.pixelsWide - 6, y: 6)?.usingColorSpace(.deviceRGB))
+        let dotPixel = try #require(failedDark.colorAt(x: failedDark.pixelsWide - 6, y: 6)?.usingColorSpace(.deviceRGB))
         #expect(dotPixel.alphaComponent > 0.9)
         #expect(dotPixel.redComponent > 0.7)
         #expect(dotPixel.redComponent > dotPixel.greenComponent + 0.3)
+
+        // In light mode, the failed state renders the glyph in dark labelColor.
+        let failedLight = try render(failed, appearance: .aqua)
+        let centerLight = try #require(failedLight.colorAt(x: failedLight.pixelsWide / 2, y: failedLight.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+        #expect(centerLight.alphaComponent > 0.7)
+        #expect(centerLight.redComponent < 0.3)
+        #expect(centerLight.greenComponent < 0.3)
+        #expect(centerLight.blueComponent < 0.3)
     }
 }
 

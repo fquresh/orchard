@@ -35,27 +35,39 @@ public nonisolated struct StatusItemAppearance: Sendable, Equatable {
 
 /// Draws the image of the status item.
 enum StatusItemImage {
-    /// The size of the image in points. Reason: standard macOS menu bar items are 18 pt tall, and the bundled
-    /// AppIcon squircle includes standard macOS icon padding so an 18×18 frame aligns optically with system items.
+    /// The size of the image in points. Standard macOS menu bar template glyphs sit at 18×18 pt.
     static let size = NSSize(width: 18, height: 18)
     /// The diameter of the red failure dot in points.
-    static let dotDiameter: CGFloat = 6.5
-    /// Width of the transparent halo punched around the failure dot so it separates cleanly from the app icon.
+    static let dotDiameter: CGFloat = 6
+    /// Width of the transparent halo punched around the failure dot so it separates cleanly from the glyph.
     static let dotHalo: CGFloat = 1
 
-    /// Loads the bundled app icon once from `Orchard.app/Contents/Resources/AppIcon.icns`.
-    /// Returns `nil` when running unbundled (such as in unit tests), where `make` falls back to SF Symbols.
+    /// Loads the bundled monochrome menu bar template icon (`MenuBarIconTemplate.png` + `@2x`) once from
+    /// `Orchard.app/Contents/Resources/`. Returns `nil` when running unbundled (e.g., headless unit tests),
+    /// where `make` falls back to SF Symbols.
     @MainActor
-    static let bundledAppIcon: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") else { return nil }
-        return NSImage(contentsOf: url)
+    static let bundledTemplateIcon: NSImage? = {
+        guard let image = Bundle.main.image(forResource: "MenuBarIconTemplate") else { return nil }
+        image.size = size
+        image.isTemplate = true
+        return image
     }()
 
-    /// The image for an appearance. Uses the Orchard app icon when available, falling back to an SF Symbol when
-    /// running unbundled; a failure adds a red dot in the top-right corner.
+    /// The image for an appearance. Uses Orchard's monochrome tree template glyph when available so macOS applies
+    /// native menu bar vibrancy and automatic light/dark tinting; a failure adds a red dot in the top-right corner.
     @MainActor
-    static func make(_ appearance: StatusItemAppearance, appIcon: NSImage? = nil) -> NSImage {
-        let icon = appIcon ?? bundledAppIcon
+    static func make(_ appearance: StatusItemAppearance, templateIcon: NSImage? = nil) -> NSImage {
+        let icon = templateIcon ?? bundledTemplateIcon
+        let showsDot = appearance.showsFailedDot
+
+        if let icon, !showsDot {
+            let copy = (icon.copy() as? NSImage) ?? icon
+            copy.size = size
+            copy.isTemplate = true
+            copy.accessibilityDescription = appearance.accessibilityLabel
+            return copy
+        }
+
         let symbol: NSImage?
         if icon == nil {
             let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -65,26 +77,30 @@ enum StatusItemImage {
         } else {
             symbol = nil
         }
-        let showsDot = appearance.showsFailedDot
+
         let image = NSImage(size: size, flipped: false) { rect in
+            let dot = NSRect(
+                x: rect.maxX - dotDiameter, y: rect.maxY - dotDiameter, width: dotDiameter, height: dotDiameter)
             if let icon {
-                NSGraphicsContext.current?.imageInterpolation = .high
-                icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                if let cgContext = NSGraphicsContext.current?.cgContext {
+                    cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
+                    NSGraphicsContext.current?.imageInterpolation = .high
+                    icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    NSColor.labelColor.setFill()
+                    rect.fill(using: .sourceIn)
+                    if showsDot {
+                        NSGraphicsContext.current?.compositingOperation = .destinationOut
+                        NSColor.black.setFill()
+                        NSBezierPath(ovalIn: dot.insetBy(dx: -dotHalo, dy: -dotHalo)).fill()
+                    }
+                    cgContext.endTransparencyLayer()
+                }
             } else if let symbol {
                 let origin = NSPoint(
                     x: (rect.width - symbol.size.width) / 2, y: (rect.height - symbol.size.height) / 2)
                 symbol.draw(in: NSRect(origin: origin, size: symbol.size))
             }
             if showsDot {
-                let dot = NSRect(
-                    x: rect.maxX - dotDiameter, y: rect.maxY - dotDiameter, width: dotDiameter, height: dotDiameter)
-                if icon != nil, let context = NSGraphicsContext.current {
-                    context.saveGraphicsState()
-                    context.compositingOperation = .copy
-                    NSColor.clear.setFill()
-                    NSBezierPath(ovalIn: dot.insetBy(dx: -dotHalo, dy: -dotHalo)).fill()
-                    context.restoreGraphicsState()
-                }
                 NSColor.systemRed.setFill()
                 NSBezierPath(ovalIn: dot).fill()
             }

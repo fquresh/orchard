@@ -73,6 +73,11 @@ if [ -f "Resources/AppIcon.icns" ]; then
     <string>AppIcon</string>"
 fi
 
+for template_icon in Resources/MenuBarIconTemplate*.png; do
+    [ -f "$template_icon" ] || continue
+    cp "$template_icon" "$STAGE/Contents/Resources/"
+done
+
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
