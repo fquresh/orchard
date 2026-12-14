@@ -126,17 +126,19 @@ struct PopoverRenderTests {
     func statusItemPictures() throws {
         _ = NSApplication.shared
         let tallies = [AttentionTally(), AttentionTally(needsYou: 3), AttentionTally(failed: 1), AttentionTally(needsYou: 12, failed: 2)]
+        let width = Int(StatusItemImage.size.width * 2)
+        let height = Int(StatusItemImage.size.height * 2)
         for tally in tallies {
             let image = StatusItemImage.make(StatusItemAppearance(tally))
             let rep = try #require(
                 NSBitmapImageRep(
-                    bitmapDataPlanes: nil, pixelsWide: 36, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                    bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = context
             NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
-                image.draw(in: NSRect(x: 0, y: 0, width: 36, height: 32))
+                image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
             }
             NSGraphicsContext.restoreGraphicsState()
             var opaque = 0

@@ -63,7 +63,51 @@ struct StatusItemAppearanceTests {
     func image() {
         let image = StatusItemImage.make(StatusItemAppearance(AttentionTally(needsYou: 1, failed: 1)))
         #expect(image.size == StatusItemImage.size)
+        #expect(!image.isTemplate)
         #expect(image.accessibilityDescription?.contains("failed") == true)
+    }
+
+    @MainActor
+    @Test("the image draws the provided app icon in full color with optional failure dot")
+    func appIconImage() throws {
+        // Synthesize a solid evergreen icon matching the Orchard app icon palette.
+        let syntheticIcon = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+            NSColor(calibratedRed: 0.03, green: 0.20, blue: 0.18, alpha: 1.0).setFill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
+            return true
+        }
+        let idle = StatusItemImage.make(StatusItemAppearance(AttentionTally()), appIcon: syntheticIcon)
+        let failed = StatusItemImage.make(StatusItemAppearance(AttentionTally(failed: 1)), appIcon: syntheticIcon)
+        #expect(idle.size == StatusItemImage.size)
+        #expect(!idle.isTemplate)
+        #expect(!failed.isTemplate)
+
+        func render(_ image: NSImage) throws -> NSBitmapImageRep {
+            let w = Int(StatusItemImage.size.width * 2)
+            let h = Int(StatusItemImage.size.height * 2)
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
+                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        let idleRep = try render(idle)
+        let center = try #require(idleRep.colorAt(x: idleRep.pixelsWide / 2, y: idleRep.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+        #expect(center.alphaComponent > 0.9)
+        #expect(center.greenComponent > center.redComponent)
+
+        let failedRep = try render(failed)
+        // Top-right corner carries the red failure dot.
+        let dotPixel = try #require(failedRep.colorAt(x: failedRep.pixelsWide - 6, y: 6)?.usingColorSpace(.deviceRGB))
+        #expect(dotPixel.alphaComponent > 0.9)
+        #expect(dotPixel.redComponent > 0.7)
+        #expect(dotPixel.redComponent > dotPixel.greenComponent + 0.3)
     }
 }
 
